@@ -8,6 +8,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -20,20 +24,31 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
+import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Display
 import android.view.Gravity
 import android.view.WindowManager
+import com.uppala.eightbp.CalibStore
 import com.uppala.eightbp.MainActivity
+import com.uppala.eightbp.detection.DetectionResult
+import com.uppala.eightbp.detection.Detector
+import com.uppala.eightbp.overlay.OverlayBall
+import com.uppala.eightbp.overlay.OverlayDetection
 import com.uppala.eightbp.overlay.OverlayState
 import com.uppala.eightbp.overlay.OverlayView
+import java.io.File
+import java.io.FileOutputStream
+import java.util.Locale
 
 /**
  * Foreground service that mirrors the display through MediaProjection, decodes frames from
- * an ImageReader, and keeps a full-screen touch-through overlay alive.
+ * an ImageReader, runs detection at <= 10 Hz, and keeps a touch-through overlay alive.
  */
 class CaptureService : Service() {
 
     private lateinit var windowManager: WindowManager
+    private lateinit var displayManager: DisplayManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
@@ -44,12 +59,16 @@ class CaptureService : Service() {
     private var overlayView: OverlayView? = null
     private var overlayParams: WindowManager.LayoutParams? = null
 
+    private val detector = Detector()
     @Volatile private var running = false
     @Volatile private var frameWidth = 0
     @Volatile private var frameHeight = 0
-    private var latestFrame: IntArray? = null
-    @Volatile private var latestFrameStamp = 0L
+    @Volatile private var latestFrame: Frame? = null
+    @Volatile private var latestDetection: DetectionResult? = null
+    @Volatile private var lastConvertMs = 0L
     private var frameCount = 0L
+    private var processedFrames = 0L
+    private var lastDetectionLogMs = 0L
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -58,9 +77,22 @@ class CaptureService : Service() {
         }
     }
 
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId != Display.DEFAULT_DISPLAY || !running) return
+            val (w, h) = currentDisplayBounds()
+            if (w > 0 && h > 0 && (w != frameWidth || h != frameHeight)) {
+                rotateTo(w, h)
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
         createNotificationChannel()
     }
 
@@ -69,6 +101,10 @@ class CaptureService : Service() {
             ACTION_START -> {
                 startForegroundCompat()
                 startCapture(intent.getIntExtra(EXTRA_RESULT_CODE, 0), intent)
+            }
+            ACTION_SAVE_FRAME -> {
+                val delay = intent.getLongExtra(EXTRA_DELAY_MS, 0L)
+                mainHandler.postDelayed({ saveCalibrationFrame() }, delay)
             }
             ACTION_STOP -> {
                 stopCapture()
@@ -81,6 +117,7 @@ class CaptureService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         stopCapture()
         super.onDestroy()
     }
@@ -125,7 +162,7 @@ class CaptureService : Service() {
         if (running) return
         val code = data.getIntExtra(EXTRA_RESULT_CODE, resultCode)
         @Suppress("DEPRECATION")
-        val token = data.getParcelableExtra<Intent>(EXTRA_RESULT_DATA) ?: data.getParcelableExtra(EXTRA_RESULT_DATA)
+        val token = data.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
         if (token == null) {
             Log.e(TAG, "missing MediaProjection result data")
             stopSelf()
@@ -149,24 +186,54 @@ class CaptureService : Service() {
         captureThread = thread
         captureHandler = Handler(thread.looper)
 
-        val w = resources.displayMetrics.widthPixels
-        val h = resources.displayMetrics.heightPixels
+        val (w, h) = currentDisplayBounds()
         val dpi = resources.displayMetrics.densityDpi
         frameWidth = w
         frameHeight = h
+        latestFrame = null
+        latestDetection = null
+        detector.reset()
+        OverlayState.detection = null
 
         addOverlay(w, h)
-        createReaderAndDisplay(projection, w, h, dpi)
         running = true
+        createReaderAndDisplay(projection, w, h, dpi)
+        displayManager.registerDisplayListener(displayListener, mainHandler)
+        OverlayState.serviceRunning = true
         Log.i(TAG, "capture started ${w}x${h}")
     }
 
-    private fun createReaderAndDisplay(projection: MediaProjection, w: Int, h: Int, dpi: Int) {
+    private fun currentDisplayBounds(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val b = windowManager.currentWindowMetrics.bounds
+            return b.width() to b.height()
+        }
+        val dm = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        displayManager.getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(dm)
+        return dm.widthPixels to dm.heightPixels
+    }
+
+    private fun newReader(w: Int, h: Int): ImageReader {
         val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
         reader.setOnImageAvailableListener({ r ->
+            val now = System.currentTimeMillis()
+            if (now - lastConvertMs < 100L) {
+                try {
+                    r.acquireLatestImage()?.close()
+                } catch (_: Exception) {
+                }
+                return@setOnImageAvailableListener
+            }
             val frame = readLatestFrame(r) ?: return@setOnImageAvailableListener
-            onFrame(frame.pixels, frame.width, frame.height)
+            lastConvertMs = now
+            onFrame(frame, now)
         }, captureHandler)
+        return reader
+    }
+
+    private fun createReaderAndDisplay(projection: MediaProjection, w: Int, h: Int, dpi: Int) {
+        val reader = newReader(w, h)
         imageReader = reader
         virtualDisplay = projection.createVirtualDisplay(
             "8BP",
@@ -180,11 +247,65 @@ class CaptureService : Service() {
         )
     }
 
+    /**
+     * Handles display rotation by rebuilding the ImageReader at the new bounds, resizing the
+     * VirtualDisplay and swapping its surface; captured frames are always upright.
+     */
+    private fun rotateTo(w: Int, h: Int) {
+        val vd = virtualDisplay ?: return
+        if (captureHandler == null) return
+        Log.i(TAG, "rotation -> ${w}x${h}")
+        val old = imageReader
+        val reader = try {
+            newReader(w, h)
+        } catch (e: Exception) {
+            Log.e(TAG, "rotation reader create failed", e)
+            return
+        }
+        try {
+            vd.resize(w, h, resources.displayMetrics.densityDpi)
+            vd.setSurface(reader.surface)
+        } catch (e: Exception) {
+            Log.e(TAG, "rotation resize failed", e)
+            try {
+                reader.close()
+            } catch (_: Exception) {
+            }
+            return
+        }
+        imageReader = reader
+        try {
+            old?.setOnImageAvailableListener(null, null)
+            old?.close()
+        } catch (_: Exception) {
+        }
+        frameWidth = w
+        frameHeight = h
+        lastConvertMs = 0L
+        detector.reset()
+        latestFrame = null
+        latestDetection = null
+        OverlayState.detection = null
+        updateOverlaySize(w, h)
+    }
+
+    private fun updateOverlaySize(w: Int, h: Int) {
+        val view = overlayView ?: return
+        val params = overlayParams ?: return
+        params.width = w
+        params.height = h
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (e: Exception) {
+            Log.w(TAG, "overlay resize failed: ${e.message}")
+        }
+    }
+
     private data class Frame(val pixels: IntArray, val width: Int, val height: Int)
 
     /**
-     * Converts the newest RGBA_8888 Image to ARGB IntArray, copying row by row so rowStride
-     * padding is skipped.
+     * Converts the newest RGBA_8888 Image to an ARGB IntArray, copying row by row so that
+     * rowStride padding is skipped.
      */
     private fun readLatestFrame(reader: ImageReader): Frame? {
         var image: Image? = null
@@ -197,7 +318,6 @@ class CaptureService : Service() {
             val w = image.width
             val h = image.height
             val out = IntArray(w * h)
-            val rowBytes = w * pixelStride
             for (y in 0 until h) {
                 val rowStart = y * rowStride
                 var outIndex = y * w
@@ -220,26 +340,124 @@ class CaptureService : Service() {
                         out[outIndex++] = (a shl 24) or (r shl 16) or (g shl 8) or b
                     }
                 }
-                if (rowBytes <= 0) break
             }
             return Frame(out, w, h)
         } catch (e: Exception) {
             Log.w(TAG, "frame read failed: ${e.message}")
             return null
         } finally {
-            image?.close()
+            try {
+                image?.close()
+            } catch (_: Exception) {
+            }
         }
     }
 
-    private fun onFrame(pixels: IntArray, w: Int, h: Int) {
-        latestFrame = pixels
-        latestFrameStamp = System.currentTimeMillis()
-        frameWidth = w
-        frameHeight = h
+    private fun onFrame(frame: Frame, now: Long) {
+        if (!running) return
+        if (frame.width != frameWidth || frame.height != frameHeight) return
+        latestFrame = frame
         frameCount++
         OverlayState.frameCount = frameCount
         if (frameCount <= 3L || frameCount % 60L == 0L) {
-            Log.i(TAG, "frames=$frameCount ${w}x${h}")
+            Log.i(TAG, "frames=$frameCount ${frame.width}x${frame.height}")
+        }
+        processDetection(frame, now)
+    }
+
+    private fun processDetection(frame: Frame, now: Long) {
+        val corners = CalibStore.load(this, frame.width, frame.height)
+        if (corners == null) {
+            if (OverlayState.detection != null) OverlayState.detection = null
+            if (processedFrames == 0L) {
+                Log.i(TAG, "no calibration for ${frame.width}x${frame.height}; waiting for calibration")
+                processedFrames = 1
+            }
+            return
+        }
+        val result = detector.detect(frame.pixels, frame.width, frame.height, corners, now)
+        processedFrames++
+        latestDetection = result
+
+        val cue = result.cue
+        val overlayBalls = result.balls.map { b ->
+            OverlayBall(b.x, b.y, cue != null && (b === cue || b == cue))
+        }
+        val overlayCue = cue?.let { OverlayBall(it.x, it.y, true) }
+        OverlayState.detection = OverlayDetection(
+            frameWidth = frame.width,
+            frameHeight = frame.height,
+            corners = corners,
+            balls = overlayBalls,
+            cue = overlayCue,
+            timestampMs = now
+        )
+
+        if (now - lastDetectionLogMs >= 1000L) {
+            lastDetectionLogMs = now
+            val cueText = if (cue != null) {
+                String.format(Locale.US, "(%.1f,%.1f)", cue.x, cue.y)
+            } else {
+                "none"
+            }
+            Log.i(TAG, "balls=${result.balls.size} cue=$cueText")
+        }
+        if (processedFrames % 30L == 0L) {
+            writeDebugBitmap(frame, result)
+        }
+    }
+
+    private fun writeDebugBitmap(frame: Frame, result: DetectionResult) {
+        try {
+            val bmp = Bitmap.createBitmap(frame.pixels, frame.width, frame.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            val density = resources.displayMetrics.density
+            val keptPaint = Paint().apply {
+                color = Color.GREEN
+                style = Paint.Style.STROKE
+                strokeWidth = 2f * density
+                isAntiAlias = true
+            }
+            val rejectedPaint = Paint().apply {
+                color = Color.RED
+                style = Paint.Style.STROKE
+                strokeWidth = 1f * density
+                isAntiAlias = true
+            }
+            for (blob in result.debug) {
+                val cx = (blob.xFrac * frame.width).toFloat()
+                val cy = (blob.yFrac * frame.height).toFloat()
+                val r = (blob.radiusFrac * frame.width).toFloat()
+                if (r < 1f) continue
+                canvas.drawCircle(cx, cy, r, if (blob.kept) keptPaint else rejectedPaint)
+            }
+            val out = File(filesDir, "detect_debug.png")
+            FileOutputStream(out).use { stream ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, stream)
+            }
+            bmp.recycle()
+            Log.d(TAG, "saved detect_debug.png ${frame.width}x${frame.height}")
+        } catch (e: Exception) {
+            Log.w(TAG, "debug bitmap failed: ${e.message}")
+        }
+    }
+
+    private fun saveCalibrationFrame() {
+        val frame = latestFrame
+        if (frame == null) {
+            Log.w(TAG, "save frame requested but no frame captured yet")
+            return
+        }
+        try {
+            val bmp = Bitmap.createBitmap(frame.pixels, frame.width, frame.height, Bitmap.Config.ARGB_8888)
+            val out = File(filesDir, "calib.png")
+            FileOutputStream(out).use { stream ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, stream)
+            }
+            bmp.recycle()
+            Log.i(TAG, "saved calib.png ${frame.width}x${frame.height}")
+        } catch (e: Exception) {
+            Log.e(TAG, "saving calib.png failed", e)
         }
     }
 
@@ -260,21 +478,35 @@ class CaptureService : Service() {
             x = 0
             y = 0
         }
-        windowManager.addView(view, params)
-        overlayView = view
-        overlayParams = params
+        try {
+            windowManager.addView(view, params)
+            overlayView = view
+            overlayParams = params
+        } catch (e: Exception) {
+            Log.e(TAG, "overlay add failed (missing overlay permission?)", e)
+        }
     }
 
     private fun stopCapture() {
-        if (!running && virtualDisplay == null && imageReader == null && overlayView == null) return
+        if (running) {
+            displayManager.unregisterDisplayListener(displayListener)
+        }
         running = false
+        OverlayState.serviceRunning = false
+        OverlayState.detection = null
         imageReader?.setOnImageAvailableListener(null, null)
         virtualDisplay?.release()
         virtualDisplay = null
-        imageReader?.close()
+        try {
+            imageReader?.close()
+        } catch (_: Exception) {
+        }
         imageReader = null
-        mediaProjection?.unregisterCallback(projectionCallback)
-        mediaProjection?.stop()
+        try {
+            mediaProjection?.unregisterCallback(projectionCallback)
+            mediaProjection?.stop()
+        } catch (_: Exception) {
+        }
         mediaProjection = null
         overlayView?.let {
             try {
@@ -297,7 +529,9 @@ class CaptureService : Service() {
 
         const val ACTION_START = "com.uppala.eightbp.action.START"
         const val ACTION_STOP = "com.uppala.eightbp.action.STOP"
+        const val ACTION_SAVE_FRAME = "com.uppala.eightbp.action.SAVE_FRAME"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
+        const val EXTRA_DELAY_MS = "delay_ms"
     }
 }

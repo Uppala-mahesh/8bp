@@ -1,0 +1,160 @@
+package com.uppala.eightbp.detection
+
+import com.uppala.eightbp.geometry.Pt
+import com.uppala.eightbp.geometry.TableGeometry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+class DetectorTest {
+
+    private val imgW = 960
+    private val imgH = 540
+    private val cornersPx = doubleArrayOf(
+        80.0, 60.0,
+        880.0, 65.0,
+        875.0, 485.0,
+        85.0, 480.0
+    )
+
+    private val cueTruth = Pt(500.0, 500.0)
+    private val ballTruth = listOf(
+        Pt(800.0, 300.0) to intArrayOf(240, 210, 30),
+        Pt(900.0, 420.0) to intArrayOf(220, 40, 45),
+        Pt(1150.0, 600.0) to intArrayOf(40, 70, 220),
+        Pt(1400.0, 300.0) to intArrayOf(240, 130, 30),
+        Pt(1500.0, 720.0) to intArrayOf(130, 50, 170),
+        Pt(700.0, 760.0) to intArrayOf(20, 80, 35),
+        Pt(1200.0, 300.0) to intArrayOf(120, 30, 40),
+        Pt(1300.0, 800.0) to intArrayOf(15, 15, 15),
+        Pt(1600.0, 500.0) to intArrayOf(150, 90, 50),
+        Pt(600.0, 300.0) to intArrayOf(30, 170, 210),
+        Pt(1000.0, 750.0) to intArrayOf(30, 40, 120),
+        Pt(1500.0, 250.0) to intArrayOf(230, 70, 30),
+        Pt(800.0, 650.0) to intArrayOf(200, 190, 40),
+        Pt(1100.0, 450.0) to intArrayOf(150, 60, 160),
+        Pt(1700.0, 650.0) to intArrayOf(160, 30, 50)
+    )
+
+    private fun setPx(buf: IntArray, x: Int, y: Int, r: Int, g: Int, b: Int) {
+        if (x !in 0 until imgW || y !in 0 until imgH) return
+        buf[y * imgW + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    private fun fillDisc(buf: IntArray, cx: Double, cy: Double, radius: Double, r: Int, g: Int, b: Int) {
+        val x0 = max(0, (cx - radius - 1).toInt())
+        val x1 = min(imgW - 1, (cx + radius + 1).toInt())
+        val y0 = max(0, (cy - radius - 1).toInt())
+        val y1 = min(imgH - 1, (cy + radius + 1).toInt())
+        val rr = radius * radius
+        for (y in y0..y1) {
+            for (x in x0..x1) {
+                val dx = x + 0.5 - cx
+                val dy = y + 0.5 - cy
+                if (dx * dx + dy * dy <= rr) setPx(buf, x, y, r, g, b)
+            }
+        }
+    }
+
+    private fun drawRing(buf: IntArray, cx: Double, cy: Double, radius: Double, thickness: Double, r: Int, g: Int, b: Int) {
+        val outer = radius + thickness
+        val inner = radius - thickness
+        val x0 = max(0, (cx - outer - 1).toInt())
+        val x1 = min(imgW - 1, (cx + outer + 1).toInt())
+        val y0 = max(0, (cy - outer - 1).toInt())
+        val y1 = min(imgH - 1, (cy + outer + 1).toInt())
+        val oo = outer * outer
+        val ii = inner * inner
+        for (y in y0..y1) {
+            for (x in x0..x1) {
+                val dx = x + 0.5 - cx
+                val dy = y + 0.5 - cy
+                val d2 = dx * dx + dy * dy
+                if (d2 <= oo && d2 >= ii) setPx(buf, x, y, r, g, b)
+            }
+        }
+    }
+
+    private fun renderSyntheticFrame(): IntArray {
+        val buf = IntArray(imgW * imgH)
+        java.util.Arrays.fill(buf, (0xFF shl 24) or (60 shl 16) or (40 shl 8) or 25) // cushion/wood
+
+        val hTableToPx = TableGeometry.homography(TableGeometry.tableCorners, cornersPx)
+        val hPxToTable = TableGeometry.invert(hTableToPx)
+
+        // Felt inside the playable rectangle (the calibrated quad).
+        val felt = intArrayOf(20, 130, 75)
+        for (y in 0 until imgH) {
+            for (x in 0 until imgW) {
+                val p = TableGeometry.apply(hPxToTable, x + 0.5, y + 0.5)
+                if (p.x >= 0.0 && p.x <= TableGeometry.TABLE_W && p.y >= 0.0 && p.y <= TableGeometry.TABLE_H) {
+                    setPx(buf, x, y, felt[0], felt[1], felt[2])
+                }
+            }
+        }
+
+        // Six pocket circles at table pocket centres.
+        for (pocket in TableGeometry.pockets) {
+            val center = TableGeometry.apply(hTableToPx, pocket.x, pocket.y)
+            val ex = TableGeometry.apply(hTableToPx, pocket.x + TableGeometry.POCKET_R, pocket.y)
+            val ey = TableGeometry.apply(hTableToPx, pocket.x, pocket.y + TableGeometry.POCKET_R)
+            val rpx = 0.5 * (hypot(ex.x - center.x, ex.y - center.y) + hypot(ey.x - center.x, ey.y - center.y))
+            fillDisc(buf, center.x, center.y, rpx, 15, 15, 15)
+        }
+
+        // 16 balls.
+        fun drawBall(pt: Pt, color: IntArray) {
+            val c = TableGeometry.apply(hTableToPx, pt.x, pt.y)
+            val ex = TableGeometry.apply(hTableToPx, pt.x + TableGeometry.BALL_R, pt.y)
+            val ey = TableGeometry.apply(hTableToPx, pt.x, pt.y + TableGeometry.BALL_R)
+            val rpx = 0.5 * (hypot(ex.x - c.x, ex.y - c.y) + hypot(ey.x - c.x, ey.y - c.y))
+            fillDisc(buf, c.x, c.y, rpx, color[0], color[1], color[2])
+        }
+        drawBall(cueTruth, intArrayOf(250, 250, 250))
+        for ((pt, color) in ballTruth) drawBall(pt, color)
+
+        // Magenta overlay rings drawn on top of every ball (own overlay inside the capture).
+        fun ringAround(pt: Pt) {
+            val c = TableGeometry.apply(hTableToPx, pt.x, pt.y)
+            val ex = TableGeometry.apply(hTableToPx, pt.x + TableGeometry.BALL_R, pt.y)
+            val ey = TableGeometry.apply(hTableToPx, pt.x, pt.y + TableGeometry.BALL_R)
+            val rpx = 0.5 * (hypot(ex.x - c.x, ex.y - c.y) + hypot(ey.x - c.x, ey.y - c.y))
+            drawRing(buf, c.x, c.y, rpx + 6.0, 1.0, 255, 0, 255)
+        }
+        ringAround(cueTruth)
+        for ((pt, _) in ballTruth) ringAround(pt)
+        return buf
+    }
+
+    @Test
+    fun syntheticTableFindsSixteenBallsAndCue() {
+        val frame = renderSyntheticFrame()
+        val cornersFrac = DoubleArray(8) { i ->
+            if (i % 2 == 0) cornersPx[i] / imgW else cornersPx[i] / imgH
+        }
+        val detector = Detector()
+        val result = detector.detect(frame, imgW, imgH, cornersFrac, 0L)
+
+        assertEquals("expected 16 balls, got ${result.balls.size}: ${result.balls}; blobs=${result.debug.size} kept=${result.debug.count { it.kept }}", 16, result.balls.size)
+
+        // Every truth ball has a detection within 4 table units.
+        val allTruth = listOf(cueTruth) + ballTruth.map { it.first }
+        for (truth in allTruth) {
+            val nearest = result.balls.minByOrNull { hypot(it.x - truth.x, it.y - truth.y) }
+            assertNotNull(nearest)
+            val d = hypot(nearest!!.x - truth.x, nearest.y - truth.y)
+            assertTrue("ball at $truth missed by $d units (nearest $nearest)", d <= 4.0)
+        }
+
+        // Cue ball is the white ball, not the dark 8-ball or any coloured ball.
+        val cue = result.cue
+        assertNotNull(cue)
+        val cueDist = hypot(cue!!.x - cueTruth.x, cue.y - cueTruth.y)
+        assertTrue("cue ball wrong: $cue dist=$cueDist", cueDist <= 4.0)
+    }
+}

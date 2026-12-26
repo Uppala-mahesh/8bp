@@ -15,6 +15,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.uppala.eightbp.capture.CaptureService
+import com.uppala.eightbp.overlay.OverlayState
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
@@ -48,7 +50,6 @@ class MainActivity : AppCompatActivity() {
             textSize = 24f
         }
         statusText = TextView(this).apply {
-            text = if (canDrawOverlays()) "Ready" else "Overlay permission required"
             setPadding(0, 24, 0, 24)
         }
         val start = Button(this).apply {
@@ -62,11 +63,48 @@ class MainActivity : AppCompatActivity() {
                 statusText.text = "Capture stopped"
             }
         }
+        val saveFrame = Button(this).apply {
+            text = "Save frame"
+            setOnClickListener {
+                if (!OverlayState.serviceRunning) {
+                    toast("Start capture first")
+                    return@setOnClickListener
+                }
+                val intent = Intent(this@MainActivity, CaptureService::class.java).apply {
+                    action = CaptureService.ACTION_SAVE_FRAME
+                    putExtra(CaptureService.EXTRA_DELAY_MS, 5000L)
+                }
+                startService(intent)
+                toast("Switch to 8 Ball Pool — saving a frame in 5 s")
+            }
+        }
+        val calibrate = Button(this).apply {
+            text = "Calibrate"
+            setOnClickListener {
+                if (!File(filesDir, "calib.png").exists()) {
+                    toast("Use 'Save frame' first to capture calib.png")
+                }
+                startActivity(Intent(this@MainActivity, CalibrationActivity::class.java))
+            }
+        }
+
         layout.addView(title)
         layout.addView(statusText)
         layout.addView(start)
         layout.addView(stop)
+        layout.addView(saveFrame)
+        layout.addView(calibrate)
         setContentView(layout)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        statusText.text = when {
+            !canDrawOverlays() -> "Overlay permission required (tap Start to grant)"
+            OverlayState.serviceRunning -> "Capture running — frames: ${OverlayState.frameCount}" +
+                if (CalibStore.hasCalibration(this)) " — calibrated" else " — not calibrated"
+            else -> "Ready"
+        }
     }
 
     private fun startCapture() {
