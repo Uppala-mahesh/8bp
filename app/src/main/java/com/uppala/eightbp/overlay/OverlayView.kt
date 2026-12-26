@@ -6,6 +6,7 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.view.View
+import com.uppala.eightbp.AppSettings
 import com.uppala.eightbp.geometry.Pt
 import com.uppala.eightbp.geometry.TableGeometry
 import kotlin.math.hypot
@@ -123,28 +124,33 @@ class OverlayView(context: Context) : View(context) {
         if (now - snap.timestampMs > 500L) return
         if (snap.corners.size != 8 || width == 0 || height == 0) return
         val h = tableToView(snap.corners, width, height)
+        val layers = AppSettings.layers(context)
 
         // Table outline (2 dp) from the calibrated corners.
-        val outline = Path()
-        for (i in 0 until 4) {
-            val x = (snap.corners[i * 2] * width).toFloat()
-            val y = (snap.corners[i * 2 + 1] * height).toFloat()
-            if (i == 0) outline.moveTo(x, y) else outline.lineTo(x, y)
+        if (layers.showTable) {
+            val outline = Path()
+            for (i in 0 until 4) {
+                val x = (snap.corners[i * 2] * width).toFloat()
+                val y = (snap.corners[i * 2 + 1] * height).toFloat()
+                if (i == 0) outline.moveTo(x, y) else outline.lineTo(x, y)
+            }
+            outline.close()
+            canvas.drawPath(outline, strokePaint)
         }
-        outline.close()
-        canvas.drawPath(outline, strokePaint)
 
         // Detection rings around every detected ball.
-        for (ball in snap.balls) {
-            val c = pt(h, ball.x, ball.y)
-            val r = mappedRadius(h, ball.x, ball.y)
-            canvas.drawCircle(c.x.toFloat(), c.y.toFloat(), r, if (ball.cue) cuePaint else strokePaint)
+        if (layers.showDetection) {
+            for (ball in snap.balls) {
+                val c = pt(h, ball.x, ball.y)
+                val r = mappedRadius(h, ball.x, ball.y)
+                canvas.drawCircle(c.x.toFloat(), c.y.toFloat(), r, if (ball.cue) cuePaint else strokePaint)
+            }
         }
 
         val pred = snap.prediction ?: return
 
         // Power sweep: ten radial ticks of increasing length from the ghost/contact origin.
-        if (pred.sweep.isNotEmpty()) {
+        if (layers.showSweep && pred.sweep.isNotEmpty()) {
             val originTable = pred.sweepOrigin
             val o = pt(h, originTable.x, originTable.y)
             val current = pred.sweep.minByOrNull { kotlin.math.abs(it.power - pred.power) }
@@ -161,35 +167,41 @@ class OverlayView(context: Context) : View(context) {
         }
 
         // Object ball paths: dashed, from contact onwards.
-        for (obj in pred.objectPaths) {
-            if (obj.points.size < 2) continue
-            canvas.drawPath(polyline(h, obj.points), dashedPaint)
+        if (layers.showObjectPaths) {
+            for (obj in pred.objectPaths) {
+                if (obj.points.size < 2) continue
+                canvas.drawPath(polyline(h, obj.points), dashedPaint)
+            }
         }
 
         // Cue ball path: solid polyline through event points.
-        if (pred.cuePath.size >= 2) {
+        if (layers.showCuePath && pred.cuePath.size >= 2) {
             canvas.drawPath(polyline(h, pred.cuePath), strokePaint)
         }
 
         // Cushion bounce markers: small filled circles at every cushion contact.
-        for (bounce in pred.bouncePoints) {
-            val b = pt(h, bounce.x, bounce.y)
-            canvas.drawCircle(b.x.toFloat(), b.y.toFloat(), 3.2f * density, fillPaint)
+        if (layers.showBounce) {
+            for (bounce in pred.bouncePoints) {
+                val b = pt(h, bounce.x, bounce.y)
+                canvas.drawCircle(b.x.toFloat(), b.y.toFloat(), 3.2f * density, fillPaint)
+            }
         }
 
         // Chain contact order numbers at every ball-ball contact.
-        for (contact in pred.chainContacts) {
-            val c = pt(h, contact.x, contact.y)
-            canvas.drawText(
-                contact.order.toString(),
-                c.x.toFloat() + 4f * density,
-                c.y.toFloat() - 4f * density,
-                textPaint
-            )
+        if (layers.showChain) {
+            for (contact in pred.chainContacts) {
+                val c = pt(h, contact.x, contact.y)
+                canvas.drawText(
+                    contact.order.toString(),
+                    c.x.toFloat() + 4f * density,
+                    c.y.toFloat() - 4f * density,
+                    textPaint
+                )
+            }
         }
 
         // Ghost ball at first contact + tick at its centre.
-        val ghost = pred.ghost
+        val ghost = if (layers.showGhost) pred.ghost else null
         if (ghost != null) {
             val g = pt(h, ghost.x, ghost.y)
             val gr = mappedRadius(h, ghost.x, ghost.y)
@@ -200,7 +212,7 @@ class OverlayView(context: Context) : View(context) {
         }
 
         // Rest markers: filled dot + 1-char label when there is room.
-        for (fb in pred.finalBalls) {
+        if (layers.showRest) for (fb in pred.finalBalls) {
             if (!fb.alive) continue
             val v = pt(h, fb.x, fb.y)
             val vx = v.x.toFloat()

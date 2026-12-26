@@ -1,1 +1,166 @@
-# 8bp
+# 8BP Aim Assistant
+
+A standalone Android overlay app that watches **8 Ball Pool** (Miniclip, stock Play Store
+game), detects the table and balls from screen pixels, runs its own billiards physics
+simulation, and draws the predicted shot on top of the game.
+
+- **Screen vision only** — no root, no game memory, no offsets, no modified APK.
+- **Pure Kotlin** — no OpenCV, no NDK, no native code. Detection, homography and physics are
+  plain functions over arrays and are verified by JVM unit tests.
+- **Dependencies** — `androidx.appcompat` and `junit` only.
+- **One colour overlay** — every overlay pixel is exactly `0xFFFF00FF` (magenta), drawn with
+  anti-aliasing off. The detector masks near-magenta pixels out of the captured frame before
+  looking for balls.
+
+## Install
+
+1. Download `app-debug.apk` from the latest GitHub Release (or the workflow artifact).
+2. On the phone allow installing from unknown sources for the browser/file manager.
+3. Install and open **8BP Aim Assistant**.
+4. Grant **Display over other apps** (overlay) permission when prompted. On Android 13+
+   allow notifications so the capture service can show its foreground notification.
+   Screen capture consent is requested each time you press **Start**.
+
+The APK is a debug build (debug-signed); there is no release signing configuration.
+
+## Use
+
+1. In **8BP Aim Assistant** press **Start** and accept the system screen-capture prompt.
+   A foreground notification appears and the capture service starts.
+2. Open **8 Ball Pool** and go to a table (landscape). The capture service listens for
+   rotation, rebuilds its ImageReader at the new display size and logs
+   `rotation -> WxH` under tag `8BP`.
+3. Return to the app and press **Save frame**. A toast tells you to switch to the game;
+   the service waits about 5 seconds so you can switch, then saves its newest frame to
+   `filesDir/calib.png` and logs `saved calib.png WxH`.
+4. Back in the app press **Calibrate**. The saved frame is shown fit-centred on black.
+   Tap the four **inner cushion-nose corners** of the playable rectangle in the order
+   **TL, TR, BR, BL**. Each tap is a numbered dot; the fourth tap stores the corners as
+   image fractions (`calib_landscape` or `calib_portrait`) and closes the screen.
+   Long-press on the calibration image clears all stored calibration.
+5. Switch back to the game. When balls and a cue ball are detected the overlay draws:
+   table outline, detection rings, ghost ball, solid cue path, dashed object-ball paths,
+   cushion bounce markers, chain-contact numbers, rest markers + labels, and a ten-tick
+   power-sweep fan.
+6. **Settings** (main screen) contains layer switches (table, ball rings, ghost, cue path,
+   object paths, bounce markers, rest markers, chain numbers, power sweep), power and
+   top/side spin sliders, **Recalibrate**, and **Save debug frame** (writes
+   `filesDir/detect_debug.png` immediately; the service also writes it every 30 processed
+   frames).
+
+If the game goes back to portrait or the display rotates for any reason, capture resizes
+automatically. Calibration is stored separately for landscape and portrait and is rescaled
+to the current frame size by treating corners as fractions.
+
+## Permissions
+
+| Permission | Why |
+| --- | --- |
+| `SYSTEM_ALERT_WINDOW` (Display over other apps) | Draw the touch-through prediction overlay over the game. |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PROJECTION` | Keep screen capture alive while the game is in front. |
+| `POST_NOTIFICATIONS` | Show the required foreground-service notification on Android 13+. |
+
+Screen capture uses the standard `MediaProjection` consent dialog; the user can stop the
+service at any time with **Stop** in the app or by revoking capture.
+
+## Build and test
+
+Requirements: JDK 17, Android SDK platform 35 + build-tools 35.0.0, Gradle wrapper 8.11.1.
+
+```bash
+export JAVA_HOME=/path/to/jdk-17
+export ANDROID_HOME=/path/to/android-sdk      # or put sdk.dir= in local.properties
+./gradlew :app:assembleDebug :app:testDebugUnitTest --no-daemon
+```
+
+CI (`.github/workflows/build.yml`) builds the debug APK and runs all JVM tests on every
+push/PR; pushes of `v*` tags create a GitHub Release with `app-debug.apk` attached.
+
+### JVM tests
+
+- `TableGeometryTest` — four corners map to `(0,0) (2000,0) (2000,1000) (0,1000)` within
+  0.5 units and points round-trip through the inverse homography.
+- `DetectorTest` — synthetic 960x540 RGBA table with felt, cushion frame, six pockets,
+  16 balls and magenta overlay rings: finds 16 balls within 4 table units and picks the
+  white cue ball correctly.
+- `PhysicsTest` — straight-shot stopping distance, 45° cut leaving at ~90°, 3-ball chain,
+  bank shot off a cushion, pocket capture without potting other balls, no overlaps or
+  out-of-bounds balls, event/sim-time caps, and spin perturbation.
+- `PredictorTest` — ghost ball, cue/object paths, rest markers, power sweep ticks and bounce
+  contacts.
+
+## Architecture
+
+| Path | Purpose |
+| --- | --- |
+| `app/src/main/java/com/uppala/eightbp/geometry/TableGeometry.kt` | Pure Kotlin homography (8x8 Gaussian elimination + inverse), table constants and pockets. |
+| `.../detection/Detector.kt` | Pure Kotlin screen-vision detector over ARGB `IntArray`. |
+| `.../physics/Physics.kt` | Event-driven billiard simulator with sliding/rolling friction, collisions, cushions, pockets and optional spin. |
+| `.../prediction/Predictor.kt` | Builds prediction snapshots from detected balls, aim and power; power sweep. |
+| `.../overlay/OverlayView.kt` | Single-colour magenta overlay drawing and 20 Hz invalidation. |
+| `.../capture/CaptureService.kt` | Foreground MediaProjection service, ImageReader, rotation resize, detection at <= 10 Hz, calibration/debug files. |
+| `.../MainActivity.kt`, `CalibrationActivity.kt`, `SettingsActivity.kt` | Start/stop, save frame, corner calibration, settings. |
+| `.../AppSettings.kt`, `AppPrefs.kt` | SharedPreferences helpers for layers/shot settings/calibration. |
+
+## Assumptions and design choices
+
+- **Table space** is `2000 x 1000` units, ball radius `22.5`, pocket radius `42`, with
+  pockets at the four corners and `(1000, 0)` / `(1000, 1000)`. The playable rectangle is
+  the inner cushion-nose rectangle the user taps during calibration.
+- **Detector**: downsampled to 480 px width; felt colour is the per-channel median of a
+  7x7 patch at table centre `(1000, 500)`; felt tolerance is sum of absolute RGB differences
+  (default 45); 4-connected flood fill with explicit stack; circularity uses the 4-connected
+  raster perimeter corrected by `pi/4` because balls are only ~5 px in radius in the work
+  buffer; blobs whose centroid lies within `1.25 * POCKET_R` of a pocket centre are rejected
+  as pocket/rim noise (otherwise pocket circles pass the circularity/size filters). Balls are
+  smoothed with a 3-frame per-coordinate median matched within 40 table units. The cue ball
+  is the lowest mean-saturation blob, with a saturation tolerance before brightness
+  tie-breaking so a dark 8-ball cannot beat the white cue ball.
+- **Aim detection**: rays from the cue ball in table space are scored for white/grey
+  non-felt pixels (the game's aim guideline). The best angle is smoothed with a 5-frame
+  circular mean; if no line is visible the last known line is held, and before any line is
+  seen the fallback points from the cue ball toward table centre. This is a screen-vision
+  heuristic and is the most likely part to need tuning on a real phone. `Log.i("8BP",
+  "aim=angleDeg")` is emitted once per second.
+- **Physics**: default `maxSpeed = 9000` units/s, `slideDecel = 6000`, `rollDecel = 4200`,
+  `ballRestitution = 0.95`, `ballFriction = 0.06`, `cushionRestitution = 0.75`,
+  `cushionFriction = 0.12`, `stopSpeed = 8`. A struck ball slides at `slideDecel` until it
+  acquires natural roll at `5/7` of its sliding speed, then rolls at `rollDecel`. Ball-ball
+  contact times solve the quartic from equal-acceleration relative motion via recursive
+  derivative root isolation; cushion/pocket contacts solve the along-line distance equation
+  analytically. Equal-mass normal impulse plus Coulomb-clamped tangential friction for throw;
+  cushions reflect normal with restitution and scale tangent by `1 - cushionFriction`;
+  pockets capture when the centre enters the pocket circle. Loop caps: 20 s simulated time,
+  200 contact events. Optional spin is simplified: at the cue ball's first ball contact,
+  `topSpin` adds/subtracts velocity along the shot direction and `sideSpin` adds a lateral
+  deflection (scaled by `spinStrength` and `spinDecay`), giving follow/draw and side throw;
+  zero spin leaves default physics untouched.
+- **Power sweep**: 10 simulations at power 0.1..1.0; each tick direction is the first object
+  ball's departure direction (falling back to aim direction if no ball is contacted). Ticks
+  are drawn from the current ghost point with length `120 + 600 * power` table units; the
+  tick nearest the current power is thicker. Sweep results are cached until a ball moves
+  more than 2.5 table units or aim changes by more than 1°, keeping the 10 Hz capture thread
+  responsive.
+- **Overlay mapping**: full-frame fractions map straight to view pixels, since capture is
+  full-screen mirroring at the display size. All overlay paint uses `0xFFFF00FF`,
+  `isAntiAlias = false`, and no other colour; labels sit beside filled rest markers because
+  the overlay is single-colour.
+- **Debug files**: `filesDir/calib.png` (saved frame), `filesDir/detect_debug.png`
+  (annotated detection with green kept / red rejected rings), and `filesDir/debug_frame.png`
+  (fallback raw debug frame when no detection exists yet).
+
+## Milestones
+
+- `v0.1.0` M0 — Gradle skeleton, launcher Activity, CI workflow.
+- `v0.2.0` M1 — MediaProjection foreground service, overlay dot and frame counter.
+- `v0.3.0` M2 — rotation-safe capture, calibration, detector + golden test, debug rings.
+- `v0.4.0` M3 — event-driven physics + JVM tests.
+- `v0.5.0` M4 — aim estimation, ghost ball, cue/object paths, rest markers.
+- `v0.6.0` M5 — power sweep, bounce markers, chain numbering, spin.
+- `v1.0.0` M6 — settings toggles, recalibrate, save debug frame, README, release.
+
+**Device check pending**: this repository was built and unit-tested in a Codespace without
+an Android device or emulator. On-device items still needing a real-phone pass are the
+MediaProjection + rotation flow, overlay permission/positioning across devices, real-game
+aim-line detection tuning, felt-colour thresholds under different tables/lighting, and the
+exact feel of the physics constants.

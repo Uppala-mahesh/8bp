@@ -119,6 +119,14 @@ class CaptureService : Service() {
                 val delay = intent.getLongExtra(EXTRA_DELAY_MS, 0L)
                 mainHandler.postDelayed({ saveCalibrationFrame() }, delay)
             }
+            ACTION_SAVE_DEBUG_FRAME -> {
+                val handler = captureHandler
+                if (handler != null) {
+                    handler.post { saveDebugFrameNow() }
+                } else {
+                    Log.w(TAG, "save debug frame requested but capture is not running")
+                }
+            }
             ACTION_STOP -> {
                 stopCapture()
                 stopSelf()
@@ -511,7 +519,31 @@ class CaptureService : Service() {
         sweepCacheResult = emptyList()
     }
 
-    private fun writeDebugBitmap(frame: Frame, result: DetectionResult) {
+    private fun saveDebugFrameNow() {
+        val frame = latestFrame
+        if (frame == null) {
+            Log.w(TAG, "save debug frame requested but no frame captured yet")
+            return
+        }
+        val det = latestDetection
+        if (det != null) {
+            writeDebugBitmap(frame, det, logInfo = true)
+            return
+        }
+        try {
+            val bmp = Bitmap.createBitmap(frame.pixels, frame.width, frame.height, Bitmap.Config.ARGB_8888)
+            val out = File(filesDir, "debug_frame.png")
+            FileOutputStream(out).use { stream ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, stream)
+            }
+            bmp.recycle()
+            Log.i(TAG, "saved debug_frame.png ${frame.width}x${frame.height}")
+        } catch (e: Exception) {
+            Log.e(TAG, "saving debug_frame.png failed", e)
+        }
+    }
+
+    private fun writeDebugBitmap(frame: Frame, result: DetectionResult, logInfo: Boolean = false) {
         try {
             val bmp = Bitmap.createBitmap(frame.pixels, frame.width, frame.height, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
@@ -540,7 +572,11 @@ class CaptureService : Service() {
                 bmp.compress(Bitmap.CompressFormat.PNG, 100, stream)
             }
             bmp.recycle()
-            Log.d(TAG, "saved detect_debug.png ${frame.width}x${frame.height}")
+            if (logInfo) {
+                Log.i(TAG, "saved detect_debug.png ${frame.width}x${frame.height}")
+            } else {
+                Log.d(TAG, "saved detect_debug.png ${frame.width}x${frame.height}")
+            }
         } catch (e: Exception) {
             Log.w(TAG, "debug bitmap failed: ${e.message}")
         }
@@ -634,6 +670,7 @@ class CaptureService : Service() {
         const val ACTION_START = "com.uppala.eightbp.action.START"
         const val ACTION_STOP = "com.uppala.eightbp.action.STOP"
         const val ACTION_SAVE_FRAME = "com.uppala.eightbp.action.SAVE_FRAME"
+        const val ACTION_SAVE_DEBUG_FRAME = "com.uppala.eightbp.action.SAVE_DEBUG_FRAME"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_DELAY_MS = "delay_ms"

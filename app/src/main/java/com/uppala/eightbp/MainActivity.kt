@@ -87,6 +87,12 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(this@MainActivity, CalibrationActivity::class.java))
             }
         }
+        val settings = Button(this).apply {
+            text = "Settings"
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+            }
+        }
 
         layout.addView(title)
         layout.addView(statusText)
@@ -94,6 +100,7 @@ class MainActivity : AppCompatActivity() {
         layout.addView(stop)
         layout.addView(saveFrame)
         layout.addView(calibrate)
+        layout.addView(settings)
         setContentView(layout)
     }
 

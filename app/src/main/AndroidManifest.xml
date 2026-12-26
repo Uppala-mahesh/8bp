@@ -24,6 +24,10 @@
             android:name=".CalibrationActivity"
             android:exported="false" />
 
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false" />
+
         <service
             android:name=".capture.CaptureService"
             android:exported="false"
