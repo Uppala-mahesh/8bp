@@ -1,13 +1,12 @@
 package com.uppala.eightbp.physics
 
+import com.uppala.eightbp.geometry.Pt
 import com.uppala.eightbp.geometry.TableGeometry
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
-
-data class Pt(val x: Double, val y: Double)
 
 data class Ball(
     val id: Int,

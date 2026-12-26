@@ -34,9 +34,11 @@ import com.uppala.eightbp.MainActivity
 import com.uppala.eightbp.detection.DetectionResult
 import com.uppala.eightbp.detection.Detector
 import com.uppala.eightbp.overlay.OverlayBall
-import com.uppala.eightbp.overlay.OverlayDetection
+import com.uppala.eightbp.overlay.OverlaySnapshot
 import com.uppala.eightbp.overlay.OverlayState
 import com.uppala.eightbp.overlay.OverlayView
+import com.uppala.eightbp.prediction.Prediction
+import com.uppala.eightbp.prediction.Predictor
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -193,7 +195,7 @@ class CaptureService : Service() {
         latestFrame = null
         latestDetection = null
         detector.reset()
-        OverlayState.detection = null
+        OverlayState.snapshot = null
 
         addOverlay(w, h)
         running = true
@@ -285,7 +287,7 @@ class CaptureService : Service() {
         detector.reset()
         latestFrame = null
         latestDetection = null
-        OverlayState.detection = null
+        OverlayState.snapshot = null
         updateOverlaySize(w, h)
     }
 
@@ -368,7 +370,7 @@ class CaptureService : Service() {
     private fun processDetection(frame: Frame, now: Long) {
         val corners = CalibStore.load(this, frame.width, frame.height)
         if (corners == null) {
-            if (OverlayState.detection != null) OverlayState.detection = null
+            if (OverlayState.snapshot != null) OverlayState.snapshot = null
             if (processedFrames == 0L) {
                 Log.i(TAG, "no calibration for ${frame.width}x${frame.height}; waiting for calibration")
                 processedFrames = 1
@@ -380,16 +382,31 @@ class CaptureService : Service() {
         latestDetection = result
 
         val cue = result.cue
+        val cueIndex = if (cue == null) {
+            -1
+        } else {
+            val byIdentity = result.balls.indexOfFirst { it === cue }
+            if (byIdentity >= 0) byIdentity else result.balls.indexOfFirst { it == cue }
+        }
+        val power = getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE).getFloat(PREF_POWER, 0.65f).toDouble()
+        val prediction: Prediction? = if (cueIndex >= 0) {
+            Predictor.predict(result.balls, cueIndex, result.aimAngleDeg, power)
+        } else {
+            null
+        }
         val overlayBalls = result.balls.map { b ->
             OverlayBall(b.x, b.y, cue != null && (b === cue || b == cue))
         }
         val overlayCue = cue?.let { OverlayBall(it.x, it.y, true) }
-        OverlayState.detection = OverlayDetection(
+        OverlayState.snapshot = OverlaySnapshot(
             frameWidth = frame.width,
             frameHeight = frame.height,
-            corners = corners,
+            corners = corners.copyOf(),
             balls = overlayBalls,
             cue = overlayCue,
+            detectionTimestampMs = now,
+            prediction = prediction,
+            aimAngleDeg = result.aimAngleDeg,
             timestampMs = now
         )
 
@@ -401,6 +418,7 @@ class CaptureService : Service() {
                 "none"
             }
             Log.i(TAG, "balls=${result.balls.size} cue=$cueText")
+            Log.i(TAG, "aim=${String.format(Locale.US, "%.1f", result.aimAngleDeg)}")
         }
         if (processedFrames % 30L == 0L) {
             writeDebugBitmap(frame, result)
@@ -493,7 +511,7 @@ class CaptureService : Service() {
         }
         running = false
         OverlayState.serviceRunning = false
-        OverlayState.detection = null
+        OverlayState.snapshot = null
         imageReader?.setOnImageAvailableListener(null, null)
         virtualDisplay?.release()
         virtualDisplay = null
@@ -533,5 +551,7 @@ class CaptureService : Service() {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_DELAY_MS = "delay_ms"
+        private const val SETTINGS_PREFS = "8bp_settings"
+        private const val PREF_POWER = "power"
     }
 }

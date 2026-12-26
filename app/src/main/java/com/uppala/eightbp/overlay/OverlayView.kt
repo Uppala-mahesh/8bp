@@ -2,14 +2,16 @@ package com.uppala.eightbp.overlay
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.Path
 import android.view.View
+import com.uppala.eightbp.geometry.Pt
 import com.uppala.eightbp.geometry.TableGeometry
 import kotlin.math.hypot
 
 /**
  * Transparent touch-through overlay. Every pixel it draws is exactly 0xFFFF00FF (magenta).
- * The detector masks that colour out of the captured frame before looking for balls.
  * Anti-aliasing is always off so no blended second colour is ever produced.
  */
 class OverlayView(context: Context) : View(context) {
@@ -20,11 +22,35 @@ class OverlayView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeWidth = 2f * density
     }
+    private val thinPaint = Paint().apply {
+        color = OVERLAY_COLOR
+        isAntiAlias = false
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * density
+    }
     private val cuePaint = Paint().apply {
         color = OVERLAY_COLOR
         isAntiAlias = false
         style = Paint.Style.STROKE
         strokeWidth = 3f * density
+    }
+    private val fillPaint = Paint().apply {
+        color = OVERLAY_COLOR
+        isAntiAlias = false
+        style = Paint.Style.FILL
+    }
+    private val dashedPaint = Paint().apply {
+        color = OVERLAY_COLOR
+        isAntiAlias = false
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * density
+        pathEffect = DashPathEffect(floatArrayOf(8f * density, 6f * density), 0f)
+    }
+    private val textPaint = Paint().apply {
+        color = OVERLAY_COLOR
+        isAntiAlias = false
+        textSize = 11f * density
+        style = Paint.Style.FILL
     }
     private val invalidateRunnable = object : Runnable {
         override fun run() {
@@ -54,19 +80,93 @@ class OverlayView(context: Context) : View(context) {
         return TableGeometry.homography(TableGeometry.tableCorners, dst)
     }
 
+    private fun pt(h: DoubleArray, x: Double, y: Double): Pt = TableGeometry.apply(h, x, y)
+
+    private fun mappedRadius(h: DoubleArray, x: Double, y: Double): Float {
+        val c = pt(h, x, y)
+        val ex = pt(h, x + TableGeometry.BALL_R, y)
+        val ey = pt(h, x, y + TableGeometry.BALL_R)
+        return (0.5 * (hypot(ex.x - c.x, ex.y - c.y) + hypot(ey.x - c.x, ey.y - c.y))).toFloat()
+    }
+
+    private fun polyline(h: DoubleArray, points: List<Pt>): Path {
+        val path = Path()
+        var first = true
+        for (p in points) {
+            val v = pt(h, p.x, p.y)
+            if (first) {
+                path.moveTo(v.x.toFloat(), v.y.toFloat())
+                first = false
+            } else {
+                path.lineTo(v.x.toFloat(), v.y.toFloat())
+            }
+        }
+        return path
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val det = OverlayState.detection ?: return
-        if (System.currentTimeMillis() - det.timestampMs > 500L) return
-        if (det.corners.size != 8 || width == 0 || height == 0) return
-        val h = tableToView(det.corners, width, height)
-        // Debug rings around every detected ball (M2). Later milestones add prediction layers.
-        for (ball in det.balls) {
-            val c = TableGeometry.apply(h, ball.x, ball.y)
-            val ex = TableGeometry.apply(h, ball.x + TableGeometry.BALL_R, ball.y)
-            val ey = TableGeometry.apply(h, ball.x, ball.y + TableGeometry.BALL_R)
-            val r = 0.5 * (hypot(ex.x - c.x, ex.y - c.y) + hypot(ey.x - c.x, ey.y - c.y))
-            canvas.drawCircle(c.x.toFloat(), c.y.toFloat(), r.toFloat(), if (ball.cue) cuePaint else strokePaint)
+        val snap = OverlayState.snapshot ?: return
+        val now = System.currentTimeMillis()
+        if (now - snap.timestampMs > 500L) return
+        if (snap.corners.size != 8 || width == 0 || height == 0) return
+        val h = tableToView(snap.corners, width, height)
+
+        // Table outline (2 dp) from the calibrated corners.
+        val outline = Path()
+        for (i in 0 until 4) {
+            val x = (snap.corners[i * 2] * width).toFloat()
+            val y = (snap.corners[i * 2 + 1] * height).toFloat()
+            if (i == 0) outline.moveTo(x, y) else outline.lineTo(x, y)
+        }
+        outline.close()
+        canvas.drawPath(outline, strokePaint)
+
+        // Detection rings around every detected ball.
+        for (ball in snap.balls) {
+            val c = pt(h, ball.x, ball.y)
+            val r = mappedRadius(h, ball.x, ball.y)
+            canvas.drawCircle(c.x.toFloat(), c.y.toFloat(), r, if (ball.cue) cuePaint else strokePaint)
+        }
+
+        val pred = snap.prediction ?: return
+
+        // Object ball paths: dashed, from contact onwards.
+        for (obj in pred.objectPaths) {
+            if (obj.points.size < 2) continue
+            canvas.drawPath(polyline(h, obj.points), dashedPaint)
+        }
+
+        // Cue ball path: solid polyline through event points.
+        if (pred.cuePath.size >= 2) {
+            canvas.drawPath(polyline(h, pred.cuePath), strokePaint)
+        }
+
+        // Ghost ball at first contact + tick at its centre.
+        val ghost = pred.ghost
+        if (ghost != null) {
+            val g = pt(h, ghost.x, ghost.y)
+            val gr = mappedRadius(h, ghost.x, ghost.y)
+            canvas.drawCircle(g.x.toFloat(), g.y.toFloat(), gr, strokePaint)
+            val tick = 6f * density
+            canvas.drawLine(g.x.toFloat() - tick, g.y.toFloat(), g.x.toFloat() + tick, g.y.toFloat(), thinPaint)
+            canvas.drawLine(g.x.toFloat(), g.y.toFloat() - tick, g.x.toFloat(), g.y.toFloat() + tick, thinPaint)
+        }
+
+        // Rest markers: filled dot + 1-char label when there is room.
+        for (fb in pred.finalBalls) {
+            if (!fb.alive) continue
+            val v = pt(h, fb.x, fb.y)
+            val vx = v.x.toFloat()
+            val vy = v.y.toFloat()
+            if (vx < -20f || vy < -20f || vx > width + 20f || vy > height + 20f) continue
+            canvas.drawCircle(vx, vy, 4f * density, fillPaint)
+            val label = if (fb.isCue) "C" else Integer.toHexString(fb.id).take(1).uppercase()
+            val lx = vx + 5f * density
+            val ly = vy - 5f * density
+            if (lx > 0f && ly > textPaint.textSize && lx < width - textPaint.textSize && ly < height) {
+                canvas.drawText(label, lx, ly, textPaint)
+            }
         }
     }
 

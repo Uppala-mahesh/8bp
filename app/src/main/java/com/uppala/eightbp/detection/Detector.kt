@@ -5,6 +5,9 @@ import com.uppala.eightbp.geometry.TableGeometry
 import java.util.ArrayDeque
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -60,7 +63,8 @@ data class DetectionResult(
     val cue: DetectedBall?,
     val debug: List<BlobDebug>,
     val workWidth: Int,
-    val workHeight: Int
+    val workHeight: Int,
+    val aimAngleDeg: Double
 )
 
 /**
@@ -74,6 +78,8 @@ class Detector {
     private var dw = 0
     private var dh = 0
     private var tracks = ArrayList<Track>()
+    private val aimHistory = ArrayDeque<Double>()
+    private var lastAimDeg = 0.0
 
     private class RawBlob(
         val x: Double,
@@ -93,6 +99,8 @@ class Detector {
 
     fun reset() {
         tracks.clear()
+        aimHistory.clear()
+        lastAimDeg = 0.0
     }
 
     /**
@@ -303,7 +311,110 @@ class Detector {
         for (i in smoothed.indices) balls.add(smoothed[i])
         var cue: DetectedBall? = null
         if (cueIndex >= 0 && cueIndex < smoothed.size) cue = smoothed[cueIndex]
-        return DetectionResult(balls, cue, debug, dw, dh)
+        val aimDeg = estimateAim(cue, hTableToFrac, feltR, feltG, feltB, nowMs)
+        return DetectionResult(balls, cue, debug, dw, dh, aimDeg)
+    }
+
+    /**
+     * Estimates the shot direction from the game's aim UI line passing through the cue ball.
+     * Rays are cast in table space and scored by white/grey non-felt pixels in the downsampled
+     * frame; the best direction is smoothed as a circular mean over the last 5 frames. If no
+     * line is visible it falls back to the last known line, or the cue->table-centre direction.
+     */
+    private fun estimateAim(
+        cue: DetectedBall?,
+        hTableToFrac: DoubleArray,
+        feltR: Int,
+        feltG: Int,
+        feltB: Int,
+        nowMs: Long
+    ): Double {
+        if (cue == null) return lastAimDeg
+        var bestScore = 0.0
+        var bestRad = 0.0
+        val prevRad = if (aimHistory.isNotEmpty()) circularMean(aimHistory) else atan2(500.0 - cue.y, 1000.0 - cue.x)
+        var deg = 0
+        while (deg < 360) {
+            val rad = Math.toRadians(deg.toDouble())
+            val dx = cos(rad)
+            val dy = sin(rad)
+            var hits = 0
+            var samples = 0
+            var dist = 60.0
+            while (dist <= 260.0) {
+                val tx = cue.x + dx * dist
+                val ty = cue.y + dy * dist
+                if (tx < 0.0 || tx > TableGeometry.TABLE_W || ty < 0.0 || ty > TableGeometry.TABLE_H) break
+                val frac = TableGeometry.apply(hTableToFrac, tx, ty)
+                val wx = (frac.x * dw).toInt()
+                val wy = (frac.y * dh).toInt()
+                samples++
+                if (isAimLinePixel(wx, wy)) hits++
+                dist += 8.0
+            }
+            if (samples >= 8) {
+                val score = hits.toDouble() / samples
+                if (score > bestScore + 1e-9) {
+                    bestScore = score
+                    bestRad = rad
+                } else if (abs(score - bestScore) <= 1e-9 && score > 0.0) {
+                    // Symmetric tie: prefer the direction closer to the previous aim.
+                    if (angularDiff(rad, prevRad) < angularDiff(bestRad, prevRad)) bestRad = rad
+                }
+            }
+            deg += 2
+        }
+        if (bestScore >= 0.30) {
+            aimHistory.addLast(bestRad)
+            while (aimHistory.size > 5) aimHistory.removeFirst()
+            lastAimDeg = Math.toDegrees(circularMean(aimHistory))
+        } else if (aimHistory.isEmpty()) {
+            lastAimDeg = Math.toDegrees(prevRad)
+        } else {
+            lastAimDeg = Math.toDegrees(circularMean(aimHistory))
+        }
+        // Normalise to 0..360 for logging.
+        lastAimDeg = ((lastAimDeg % 360.0) + 360.0) % 360.0
+        return lastAimDeg
+    }
+
+    private fun isAimLinePixel(wx: Int, wy: Int): Boolean {
+        for (oy in -1..1) {
+            val y = wy + oy
+            if (y < 0 || y >= dh) continue
+            for (ox in -1..1) {
+                val x = wx + ox
+                if (x < 0 || x >= dw) continue
+                val p = work[y * dw + x]
+                if (p == BLACK) continue // masked own overlay
+                val r = (p ushr 16) and 0xFF
+                val g = (p ushr 8) and 0xFF
+                val b = p and 0xFF
+                val hi = max(r, max(g, b))
+                if (hi < 120) continue
+                val lo = min(r, min(g, b))
+                val sat = (hi - lo).toDouble() / hi
+                if (sat < 0.35) return true
+            }
+        }
+        return false
+    }
+
+    private fun circularMean(values: ArrayDeque<Double>): Double {
+        var sx = 0.0
+        var sy = 0.0
+        for (a in values) {
+            sx += cos(a)
+            sy += sin(a)
+        }
+        return atan2(sy, sx)
+    }
+
+    private fun angularDiff(a: Double, b: Double): Double {
+        var d = a - b
+        while (d > PI) d -= 2 * PI
+        while (d < -PI) d += 2 * PI
+        return abs(d)
     }
 
     private fun smooth(raws: List<RawBlob>): List<DetectedBall> {
