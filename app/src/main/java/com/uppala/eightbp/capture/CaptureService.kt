@@ -31,6 +31,7 @@ import android.view.Gravity
 import android.view.WindowManager
 import com.uppala.eightbp.CalibStore
 import com.uppala.eightbp.MainActivity
+import com.uppala.eightbp.detection.DetectedBall
 import com.uppala.eightbp.detection.DetectionResult
 import com.uppala.eightbp.detection.Detector
 import com.uppala.eightbp.overlay.OverlayBall
@@ -39,9 +40,12 @@ import com.uppala.eightbp.overlay.OverlayState
 import com.uppala.eightbp.overlay.OverlayView
 import com.uppala.eightbp.prediction.Prediction
 import com.uppala.eightbp.prediction.Predictor
+import com.uppala.eightbp.prediction.SweepLine
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.hypot
 
 /**
  * Foreground service that mirrors the display through MediaProjection, decodes frames from
@@ -71,6 +75,13 @@ class CaptureService : Service() {
     private var frameCount = 0L
     private var processedFrames = 0L
     private var lastDetectionLogMs = 0L
+
+    private var sweepCacheBalls: List<DetectedBall> = emptyList()
+    private var sweepCacheCueIndex = -1
+    private var sweepCacheAimDeg = Double.NaN
+    private var sweepCacheSideSpin = Double.NaN
+    private var sweepCacheTopSpin = Double.NaN
+    private var sweepCacheResult: List<SweepLine> = emptyList()
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -195,6 +206,7 @@ class CaptureService : Service() {
         latestFrame = null
         latestDetection = null
         detector.reset()
+        clearSweepCache()
         OverlayState.snapshot = null
 
         addOverlay(w, h)
@@ -285,6 +297,7 @@ class CaptureService : Service() {
         frameHeight = h
         lastConvertMs = 0L
         detector.reset()
+        clearSweepCache()
         latestFrame = null
         latestDetection = null
         OverlayState.snapshot = null
@@ -388,9 +401,25 @@ class CaptureService : Service() {
             val byIdentity = result.balls.indexOfFirst { it === cue }
             if (byIdentity >= 0) byIdentity else result.balls.indexOfFirst { it == cue }
         }
-        val power = getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE).getFloat(PREF_POWER, 0.65f).toDouble()
+        val settings = getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE)
+        val power = settings.getFloat(PREF_POWER, 0.65f).toDouble()
+        val sideSpin = settings.getFloat(PREF_SIDE_SPIN, 0.0f).toDouble()
+        val topSpin = settings.getFloat(PREF_TOP_SPIN, 0.0f).toDouble()
+        val sweepLines = if (cueIndex >= 0) {
+            sweepCached(result.balls, cueIndex, result.aimAngleDeg, sideSpin, topSpin)
+        } else {
+            emptyList()
+        }
         val prediction: Prediction? = if (cueIndex >= 0) {
-            Predictor.predict(result.balls, cueIndex, result.aimAngleDeg, power)
+            Predictor.predict(
+                result.balls,
+                cueIndex,
+                result.aimAngleDeg,
+                power,
+                sideSpin = sideSpin,
+                topSpin = topSpin,
+                sweep = sweepLines
+            )
         } else {
             null
         }
@@ -423,6 +452,63 @@ class CaptureService : Service() {
         if (processedFrames % 30L == 0L) {
             writeDebugBitmap(frame, result)
         }
+    }
+
+    private fun sweepCached(
+        balls: List<DetectedBall>,
+        cueIndex: Int,
+        aimDeg: Double,
+        sideSpin: Double,
+        topSpin: Double
+    ): List<SweepLine> {
+        var same = sweepCacheResult.isNotEmpty() &&
+            sweepCacheCueIndex == cueIndex &&
+            sweepCacheBalls.size == balls.size &&
+            sweepCacheSideSpin == sideSpin &&
+            sweepCacheTopSpin == topSpin &&
+            abs(angleDeltaDeg(aimDeg, sweepCacheAimDeg)) < 1.0
+        if (same) {
+            for (i in balls.indices) {
+                val old = sweepCacheBalls[i]
+                val cur = balls[i]
+                if (hypot(old.x - cur.x, old.y - cur.y) > 2.5) {
+                    same = false
+                    break
+                }
+            }
+        }
+        if (!same) {
+            sweepCacheResult = Predictor.powerSweep(
+                balls,
+                cueIndex,
+                aimDeg,
+                sideSpin = sideSpin,
+                topSpin = topSpin
+            )
+            sweepCacheBalls = balls.toList()
+            sweepCacheCueIndex = cueIndex
+            sweepCacheAimDeg = aimDeg
+            sweepCacheSideSpin = sideSpin
+            sweepCacheTopSpin = topSpin
+        }
+        return sweepCacheResult
+    }
+
+    private fun angleDeltaDeg(a: Double, b: Double): Double {
+        if (b.isNaN()) return 999.0
+        var d = (a - b) % 360.0
+        if (d > 180.0) d -= 360.0
+        if (d < -180.0) d += 360.0
+        return d
+    }
+
+    private fun clearSweepCache() {
+        sweepCacheBalls = emptyList()
+        sweepCacheCueIndex = -1
+        sweepCacheAimDeg = Double.NaN
+        sweepCacheSideSpin = Double.NaN
+        sweepCacheTopSpin = Double.NaN
+        sweepCacheResult = emptyList()
     }
 
     private fun writeDebugBitmap(frame: Frame, result: DetectionResult) {
@@ -553,5 +639,7 @@ class CaptureService : Service() {
         const val EXTRA_DELAY_MS = "delay_ms"
         private const val SETTINGS_PREFS = "8bp_settings"
         private const val PREF_POWER = "power"
+        private const val PREF_SIDE_SPIN = "side_spin"
+        private const val PREF_TOP_SPIN = "top_spin"
     }
 }

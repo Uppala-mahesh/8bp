@@ -47,6 +47,8 @@ object Predictor {
         aimAngleDeg: Double,
         power: Double,
         params: Params = Params.DEFAULT,
+        sideSpin: Double = 0.0,
+        topSpin: Double = 0.0,
         sweep: List<SweepLine> = emptyList()
     ): Prediction? {
         if (cueIndex !in balls.indices) return null
@@ -64,7 +66,7 @@ object Predictor {
         val clampedPower = power.coerceIn(0.0, 1.0)
         val sim = Physics.simulate(
             physBalls,
-            Shot(dirX, dirY, clampedPower),
+            Shot(dirX, dirY, clampedPower, sideSpin.coerceIn(-1.0, 1.0), topSpin.coerceIn(-1.0, 1.0)),
             params,
             cueId = 0
         )
@@ -136,7 +138,9 @@ object Predictor {
         balls: List<DetectedBall>,
         cueIndex: Int,
         aimAngleDeg: Double,
-        params: Params = Params.DEFAULT
+        params: Params = Params.DEFAULT,
+        sideSpin: Double = 0.0,
+        topSpin: Double = 0.0
     ): List<SweepLine> {
         if (cueIndex !in balls.indices) return emptyList()
         val ids = IntArray(balls.size)
@@ -150,7 +154,12 @@ object Predictor {
         val aimDirY = sin(aimRad)
         val out = ArrayList<SweepLine>(SWEEP_POWERS.size)
         for (power in SWEEP_POWERS) {
-            val sim = Physics.simulate(physBalls, Shot(aimDirX, aimDirY, power), params, cueId = 0)
+            val sim = Physics.simulate(
+                physBalls,
+                Shot(aimDirX, aimDirY, power, sideSpin.coerceIn(-1.0, 1.0), topSpin.coerceIn(-1.0, 1.0)),
+                params,
+                cueId = 0
+            )
             val firstHit = sim.events.firstOrNull { it.kind == Event.Kind.BALL && (it.a == 0 || it.b == 0) }
             var dirX = aimDirX
             var dirY = aimDirY

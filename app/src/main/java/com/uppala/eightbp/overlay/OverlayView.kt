@@ -52,6 +52,18 @@ class OverlayView(context: Context) : View(context) {
         textSize = 11f * density
         style = Paint.Style.FILL
     }
+    private val sweepPaint = Paint().apply {
+        color = OVERLAY_COLOR
+        isAntiAlias = false
+        style = Paint.Style.STROKE
+        strokeWidth = 1.2f * density
+    }
+    private val sweepHighlightPaint = Paint().apply {
+        color = OVERLAY_COLOR
+        isAntiAlias = false
+        style = Paint.Style.STROKE
+        strokeWidth = 2.6f * density
+    }
     private val invalidateRunnable = object : Runnable {
         override fun run() {
             invalidate()
@@ -131,6 +143,23 @@ class OverlayView(context: Context) : View(context) {
 
         val pred = snap.prediction ?: return
 
+        // Power sweep: ten radial ticks of increasing length from the ghost/contact origin.
+        if (pred.sweep.isNotEmpty()) {
+            val originTable = pred.sweepOrigin
+            val o = pt(h, originTable.x, originTable.y)
+            val current = pred.sweep.minByOrNull { kotlin.math.abs(it.power - pred.power) }
+            for (line in pred.sweep) {
+                val len = 120.0 + 600.0 * line.power
+                val endTable = Pt(
+                    originTable.x + line.dirX * len,
+                    originTable.y + line.dirY * len
+                )
+                val e = pt(h, endTable.x, endTable.y)
+                val paint = if (line === current) sweepHighlightPaint else sweepPaint
+                canvas.drawLine(o.x.toFloat(), o.y.toFloat(), e.x.toFloat(), e.y.toFloat(), paint)
+            }
+        }
+
         // Object ball paths: dashed, from contact onwards.
         for (obj in pred.objectPaths) {
             if (obj.points.size < 2) continue
@@ -140,6 +169,23 @@ class OverlayView(context: Context) : View(context) {
         // Cue ball path: solid polyline through event points.
         if (pred.cuePath.size >= 2) {
             canvas.drawPath(polyline(h, pred.cuePath), strokePaint)
+        }
+
+        // Cushion bounce markers: small filled circles at every cushion contact.
+        for (bounce in pred.bouncePoints) {
+            val b = pt(h, bounce.x, bounce.y)
+            canvas.drawCircle(b.x.toFloat(), b.y.toFloat(), 3.2f * density, fillPaint)
+        }
+
+        // Chain contact order numbers at every ball-ball contact.
+        for (contact in pred.chainContacts) {
+            val c = pt(h, contact.x, contact.y)
+            canvas.drawText(
+                contact.order.toString(),
+                c.x.toFloat() + 4f * density,
+                c.y.toFloat() - 4f * density,
+                textPaint
+            )
         }
 
         // Ghost ball at first contact + tick at its centre.

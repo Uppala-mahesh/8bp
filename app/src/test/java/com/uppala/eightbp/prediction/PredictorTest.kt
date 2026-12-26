@@ -49,5 +49,22 @@ class PredictorTest {
         }
         // Straight full-ball hit: object ball leaves along +x for all powers that reach it.
         assertTrue(sweep.last().dirX > 0.9)
+
+        val pred = Predictor.predict(balls, 0, 0.0, 0.35, sweep = sweep)
+        assertNotNull(pred)
+        assertEquals(10, pred!!.sweep.size)
+        assertEquals(10, pred.sweep.size)
+    }
+
+    @Test
+    fun bankShotPredictionRecordsBounceContacts() {
+        val balls = listOf(DetectedBall(500.0, 600.0, TableGeometry.BALL_R))
+        val dirDeg = -45.0
+        val pred = Predictor.predict(balls, 0, dirDeg, 0.5)
+        assertNotNull(pred)
+        pred!!
+        assertTrue("expected cushion bounce points", pred.bouncePoints.isNotEmpty())
+        assertNotNull(pred.ghost)
+        assertTrue(pred.cuePath.size >= 3)
     }
 }
