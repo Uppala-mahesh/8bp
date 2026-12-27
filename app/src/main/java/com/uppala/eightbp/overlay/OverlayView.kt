@@ -122,7 +122,20 @@ class OverlayView(context: Context) : View(context) {
         val snap = OverlayState.snapshot ?: return
         val now = System.currentTimeMillis()
         if (now - snap.timestampMs > 500L) return
-        if (snap.corners.size != 8 || width == 0 || height == 0) return
+        if (width == 0 || height == 0) return
+
+        // STEP 1 content: magenta dot + ticking frame counter, shown while capturing.
+        val dotR = 7f * density
+        val dotX = width * 0.5f
+        val dotY = height * 0.4f
+        canvas.drawCircle(dotX, dotY, dotR, fillPaint)
+        canvas.drawText(
+            "F ${OverlayState.frameCount} ${snap.frameWidth}x${snap.frameHeight}",
+            12f * density,
+            28f * density,
+            textPaint
+        )
+        if (snap.corners.size != 8) return
         val h = tableToView(snap.corners, width, height)
         val layers = AppSettings.layers(context)
 

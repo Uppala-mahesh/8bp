@@ -75,6 +75,7 @@ class CaptureService : Service() {
     private var frameCount = 0L
     private var processedFrames = 0L
     private var lastDetectionLogMs = 0L
+    private var lastFrameLogMs = 0L
 
     private var sweepCacheBalls: List<DetectedBall> = emptyList()
     private var sweepCacheCueIndex = -1
@@ -85,19 +86,34 @@ class CaptureService : Service() {
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
-            Log.i(TAG, "projection stopped")
-            stopSelf()
+            try {
+                Log.i(TAG, "projection callback onStop")
+                stopSelf()
+            } catch (t: Throwable) {
+                Log.e(TAG, "projection callback crashed", t)
+            }
         }
     }
 
     private val displayListener = object : DisplayManager.DisplayListener {
-        override fun onDisplayAdded(displayId: Int) {}
-        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayAdded(displayId: Int) {
+            Log.i(TAG, "display added id=$displayId")
+        }
+
+        override fun onDisplayRemoved(displayId: Int) {
+            Log.i(TAG, "display removed id=$displayId")
+        }
+
         override fun onDisplayChanged(displayId: Int) {
-            if (displayId != Display.DEFAULT_DISPLAY || !running) return
-            val (w, h) = currentDisplayBounds()
-            if (w > 0 && h > 0 && (w != frameWidth || h != frameHeight)) {
-                rotateTo(w, h)
+            try {
+                if (displayId != Display.DEFAULT_DISPLAY || !running) return
+                val (w, h) = currentDisplayBounds()
+                Log.i(TAG, "display changed id=$displayId bounds=${w}x${h} current=${frameWidth}x${frameHeight}")
+                if (w > 0 && h > 0 && (w != frameWidth || h != frameHeight)) {
+                    rotateTo(w, h)
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "display listener crashed", t)
             }
         }
     }
@@ -110,27 +126,36 @@ class CaptureService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_START -> {
-                startForegroundCompat()
-                startCapture(intent.getIntExtra(EXTRA_RESULT_CODE, 0), intent)
-            }
-            ACTION_SAVE_FRAME -> {
-                val delay = intent.getLongExtra(EXTRA_DELAY_MS, 0L)
-                mainHandler.postDelayed({ saveCalibrationFrame() }, delay)
-            }
-            ACTION_SAVE_DEBUG_FRAME -> {
-                val handler = captureHandler
-                if (handler != null) {
-                    handler.post { saveDebugFrameNow() }
-                } else {
-                    Log.w(TAG, "save debug frame requested but capture is not running")
+        try {
+            when (intent?.action) {
+                ACTION_START -> {
+                    Log.i(TAG, "onStartCommand action=START code=${intent.getIntExtra(EXTRA_RESULT_CODE, 0)}")
+                    startForegroundCompat()
+                    startCapture(intent.getIntExtra(EXTRA_RESULT_CODE, 0), intent)
                 }
+                ACTION_SAVE_FRAME -> {
+                    val delay = intent.getLongExtra(EXTRA_DELAY_MS, 0L)
+                    Log.i(TAG, "onStartCommand action=SAVE_FRAME delay=$delay")
+                    mainHandler.postDelayed({ saveCalibrationFrame() }, delay)
+                }
+                ACTION_SAVE_DEBUG_FRAME -> {
+                    val handler = captureHandler
+                    Log.i(TAG, "onStartCommand action=SAVE_DEBUG_FRAME handler=${handler != null}")
+                    if (handler != null) {
+                        handler.post { saveDebugFrameNow() }
+                    } else {
+                        Log.w(TAG, "save debug frame requested but capture is not running")
+                    }
+                }
+                ACTION_STOP -> {
+                    Log.i(TAG, "onStartCommand action=STOP")
+                    stopCapture()
+                    stopSelf()
+                }
+                else -> Log.i(TAG, "onStartCommand action=${intent?.action ?: "null"} (ignored)")
             }
-            ACTION_STOP -> {
-                stopCapture()
-                stopSelf()
-            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "onStartCommand crashed", t)
         }
         return START_NOT_STICKY
     }
@@ -215,11 +240,23 @@ class CaptureService : Service() {
         latestDetection = null
         detector.reset()
         clearSweepCache()
-        OverlayState.snapshot = null
+        // STEP 1 overlay content: magenta dot + ticking frame counter until a table is found.
+        OverlayState.snapshot = OverlaySnapshot(
+            frameWidth = w,
+            frameHeight = h,
+            corners = DoubleArray(0),
+            balls = emptyList(),
+            cue = null,
+            detectionTimestampMs = 0L,
+            prediction = null,
+            aimAngleDeg = 0.0,
+            timestampMs = System.currentTimeMillis()
+        )
 
         addOverlay(w, h)
         running = true
         createReaderAndDisplay(projection, w, h, dpi)
+        Log.i(TAG, "projection ready ${w}x${h} dpi=$dpi")
         displayManager.registerDisplayListener(displayListener, mainHandler)
         OverlayState.serviceRunning = true
         Log.i(TAG, "capture started ${w}x${h}")
@@ -237,19 +274,24 @@ class CaptureService : Service() {
     }
 
     private fun newReader(w: Int, h: Int): ImageReader {
-        val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
+        val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
         reader.setOnImageAvailableListener({ r ->
-            val now = System.currentTimeMillis()
-            if (now - lastConvertMs < 100L) {
-                try {
-                    r.acquireLatestImage()?.close()
-                } catch (_: Exception) {
+            try {
+                val now = System.currentTimeMillis()
+                if (now - lastConvertMs < 100L) {
+                    try {
+                        r.acquireLatestImage()?.close()
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "image skip failed: ${t.message}")
+                    }
+                    return@setOnImageAvailableListener
                 }
-                return@setOnImageAvailableListener
+                val frame = readLatestFrame(r) ?: return@setOnImageAvailableListener
+                lastConvertMs = now
+                onFrame(frame, now)
+            } catch (t: Throwable) {
+                Log.e(TAG, "image listener crashed", t)
             }
-            val frame = readLatestFrame(r) ?: return@setOnImageAvailableListener
-            lastConvertMs = now
-            onFrame(frame, now)
         }, captureHandler)
         return reader
     }
@@ -377,23 +419,39 @@ class CaptureService : Service() {
     }
 
     private fun onFrame(frame: Frame, now: Long) {
-        if (!running) return
-        if (frame.width != frameWidth || frame.height != frameHeight) return
-        latestFrame = frame
-        frameCount++
-        OverlayState.frameCount = frameCount
-        if (frameCount <= 3L || frameCount % 60L == 0L) {
-            Log.i(TAG, "frames=$frameCount ${frame.width}x${frame.height}")
+        try {
+            if (!running) return
+            if (frame.width != frameWidth || frame.height != frameHeight) return
+            latestFrame = frame
+            frameCount++
+            OverlayState.frameCount = frameCount
+            if (now - lastFrameLogMs >= 1000L) {
+                lastFrameLogMs = now
+                Log.i(TAG, "frames=$frameCount ${frame.width}x${frame.height}")
+            }
+            processDetection(frame, now)
+        } catch (t: Throwable) {
+            Log.e(TAG, "frame handler crashed", t)
         }
-        processDetection(frame, now)
     }
 
     private fun processDetection(frame: Frame, now: Long) {
         val corners = CalibStore.load(this, frame.width, frame.height)
         if (corners == null) {
-            if (OverlayState.snapshot != null) OverlayState.snapshot = null
+            // No table quad yet: keep the dot + counter snapshot alive.
+            OverlayState.snapshot = OverlaySnapshot(
+                frameWidth = frame.width,
+                frameHeight = frame.height,
+                corners = DoubleArray(0),
+                balls = emptyList(),
+                cue = null,
+                detectionTimestampMs = 0L,
+                prediction = null,
+                aimAngleDeg = 0.0,
+                timestampMs = now
+            )
             if (processedFrames == 0L) {
-                Log.i(TAG, "no calibration for ${frame.width}x${frame.height}; waiting for calibration")
+                Log.i(TAG, "no table quad yet; waiting for one (${frame.width}x${frame.height})")
                 processedFrames = 1
             }
             return
