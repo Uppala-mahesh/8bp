@@ -33,7 +33,12 @@ Manifest / packaging changes:
   nothing is gated; purchases are irrelevant since all features are unlocked).
 - Dropped `requiredSplitTypes`/`splitTypes` so the base APK installs standalone
   (original shipped as an XAPK with abi/density splits).
-- versionCode 620603001, versionName `2.6.4-free`.
+- **v2.6.5-free fix**: the XAPK's base APK contains no native libraries — the app
+  engine `lib/arm64-v8a/libbilametery.so` (15.5 MB) only existed in the
+  `config.arm64_v8a.apk` split. The v2.6.4-free base-only APK therefore crashed on
+  launch (`UnsatisfiedLinkError`). v2.6.5-free merges that .so into `src/lib/arm64-v8a/`
+  so the standalone APK carries its native code (universal arm64 build).
+- versionCode 620603002, versionName `2.6.5-free`.
 
 ## Signing
 
