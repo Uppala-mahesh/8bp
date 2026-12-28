@@ -39,6 +39,12 @@ Manifest / packaging changes:
   launch (`UnsatisfiedLinkError`). v2.6.5-free merges that .so into `src/lib/arm64-v8a/`
   so the standalone APK carries its native code (universal arm64 build).
 - versionCode 620603002, versionName `2.6.5-free`.
+- **v2.6.6-free hardening**: install failed on device ("package appears to be
+  invalid") — hardened the signature chain (jarsigner v1 pass + apksigner v2/v3,
+  page-aligned `.so` via `zipalign -p 4`) and re-verified the rebuilt manifest
+  (no split attributes, minSdk 24, targetSdk 36). versionCode 620603003,
+  versionName `2.6.6-free`. Installers must also uninstall any existing
+  Play-Store Aiming Master first (different signing key, same package name).
 
 ## Signing
 
