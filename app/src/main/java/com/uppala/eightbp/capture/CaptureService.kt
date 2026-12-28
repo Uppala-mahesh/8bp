@@ -33,6 +33,7 @@ import com.uppala.eightbp.MainActivity
 import com.uppala.eightbp.detection.DetectedBall
 import com.uppala.eightbp.detection.DetectionResult
 import com.uppala.eightbp.detection.Detector
+import com.uppala.eightbp.detection.DemoScene
 import com.uppala.eightbp.geometry.TableGeometry
 import com.uppala.eightbp.overlay.MenuOverlay
 import com.uppala.eightbp.overlay.OverlayBall
@@ -69,6 +70,8 @@ class CaptureService : Service() {
 
     private val detector = Detector()
     @Volatile private var running = false
+    @Volatile private var demoMode = false
+    private var demoTicker: Runnable? = null
     @Volatile private var frameWidth = 0
     @Volatile private var frameHeight = 0
     @Volatile private var latestFrame: Frame? = null
@@ -148,6 +151,11 @@ class CaptureService : Service() {
                     } else {
                         Log.w(TAG, "save debug frame requested but capture is not running")
                     }
+                }
+                ACTION_DEMO -> {
+                    Log.i(TAG, "onStartCommand action=DEMO")
+                    startForegroundCompat()
+                    startDemo()
                 }
                 ACTION_STOP -> {
                     Log.i(TAG, "onStartCommand action=STOP")
@@ -264,6 +272,60 @@ class CaptureService : Service() {
         displayManager.registerDisplayListener(displayListener, mainHandler)
         OverlayState.serviceRunning = true
         Log.i(TAG, "capture started ${w}x${h}")
+    }
+
+    /**
+     * Demo mode: render the fixed [DemoScene] and push it through the exact same
+     * detector -> predictor -> overlay pipeline as live capture, one frame per second,
+     * so the whole assistant can be verified without launching 8 Ball Pool.
+     */
+    private fun startDemo() {
+        if (running) return
+        try {
+            demoMode = true
+            val (w, h) = currentDisplayBounds()
+            frameWidth = w
+            frameHeight = h
+            latestFrame = null
+            latestDetection = null
+            frameCount = 0
+            OverlayState.frameCount = 0
+            detector.reset()
+            clearSweepCache()
+            val pixels = DemoScene.render(w, h)
+            processDetection(Frame(pixels, w, h), System.currentTimeMillis())
+            frameCount++
+            OverlayState.frameCount = frameCount
+            Log.i(TAG, "demo frame 1 processed ${w}x${h}")
+            addOverlay(w, h)
+            // Floating 8BP icon: same menu as live capture.
+            menu = MenuOverlay(this).also { it.show() }
+            running = true
+            OverlayState.serviceRunning = true
+            // Re-render once per second so the frame counter ticks like a live capture.
+            val ticker = object : Runnable {
+                override fun run() {
+                    try {
+                        if (!running || !demoMode) return
+                        frameCount++
+                        OverlayState.frameCount = frameCount
+                        processDetection(
+                            Frame(DemoScene.render(frameWidth, frameHeight), frameWidth, frameHeight),
+                            System.currentTimeMillis()
+                        )
+                        mainHandler.postDelayed(this, 1000L)
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "demo ticker crashed", t)
+                    }
+                }
+            }
+            demoTicker = ticker
+            mainHandler.postDelayed(ticker, 1000L)
+            Log.i(TAG, "demo started ${w}x${h}")
+        } catch (t: Throwable) {
+            Log.e(TAG, "demo start crashed", t)
+            stopSelf()
+        }
     }
 
     private fun currentDisplayBounds(): Pair<Int, Int> {
@@ -705,6 +767,9 @@ class CaptureService : Service() {
     }
 
     private fun stopCapture() {
+        demoTicker?.let { mainHandler.removeCallbacks(it) }
+        demoTicker = null
+        demoMode = false
         if (running) {
             displayManager.unregisterDisplayListener(displayListener)
         }
@@ -752,6 +817,7 @@ class CaptureService : Service() {
 
         const val ACTION_START = "com.uppala.eightbp.action.START"
         const val ACTION_STOP = "com.uppala.eightbp.action.STOP"
+        const val ACTION_DEMO = "com.uppala.eightbp.action.DEMO"
         const val ACTION_SAVE_FRAME = "com.uppala.eightbp.action.SAVE_FRAME"
         const val ACTION_SAVE_DEBUG_FRAME = "com.uppala.eightbp.action.SAVE_DEBUG_FRAME"
         const val EXTRA_RESULT_CODE = "result_code"

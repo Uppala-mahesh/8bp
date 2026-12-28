@@ -67,4 +67,28 @@ class PredictorTest {
         assertNotNull(pred.ghost)
         assertTrue(pred.cuePath.size >= 3)
     }
+
+    @Test
+    fun powerSweepMarksThePottingPowers() {
+        // Cue straight above the bottom side pocket with an object ball between them:
+        // soft strokes fall short, firmer ones sink the object ball into the pocket.
+        val balls = listOf(
+            DetectedBall(1000.0, 500.0, TableGeometry.BALL_R),
+            DetectedBall(1000.0, 850.0, TableGeometry.BALL_R)
+        )
+        val sweep = Predictor.powerSweep(balls, 0, 90.0)
+        assertEquals(10, sweep.size)
+        for (i in sweep.indices) {
+            assertEquals((i + 1) / 10.0, sweep[i].power, 1e-9)
+        }
+        assertTrue("at least one sweep power should pot the object ball", sweep.any { it.pots })
+        assertTrue("not every power should pot", sweep.any { !it.pots })
+        // The first potting power must not sit at the very top of the sweep.
+        val firstPot = sweep.indexOfFirst { it.pots }
+        assertTrue("first potting power too high: ${sweep[firstPot].power}", firstPot in 0..5)
+        // Potting powers must form a contiguous upper band (more power -> still pots).
+        for (i in firstPot until sweep.size) {
+            assertTrue("power ${sweep[i].power} stopped potting after ${sweep[firstPot].power}", sweep[i].pots)
+        }
+    }
 }

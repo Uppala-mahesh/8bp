@@ -88,6 +88,23 @@ class MainActivity : AppCompatActivity() {
             text = "Start"
             setOnClickListener { startFlow() }
         }
+        val demo = Button(this).apply {
+            text = "Demo table"
+            setOnClickListener {
+                try {
+                    Log.i(TAG, "demo clicked")
+                    val intent = Intent(this@MainActivity, CaptureService::class.java).apply {
+                        action = CaptureService.ACTION_DEMO
+                    }
+                    ContextCompat.startForegroundService(this@MainActivity, intent)
+                    statusText.text = "Demo table running"
+                    toast("Demo table — same detection + prediction pipeline, fixed scene")
+                } catch (t: Throwable) {
+                    Log.e(TAG, "demo failed", t)
+                    toast("Demo failed: ${t.message}")
+                }
+            }
+        }
         val stop = Button(this).apply {
             text = "Stop"
             setOnClickListener {
@@ -134,6 +151,7 @@ class MainActivity : AppCompatActivity() {
         layout.addView(title)
         layout.addView(statusText)
         layout.addView(start)
+        layout.addView(demo)
         layout.addView(stop)
         layout.addView(saveFrame)
         layout.addView(settings)

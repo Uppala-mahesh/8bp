@@ -154,6 +154,7 @@ class Detector {
     private var mask = ByteArray(0)
     private var erased = ByteArray(0)
     private var visited = ByteArray(0)
+    private var member = ByteArray(0)
     private var stack = IntArray(0)
     private var comp = IntArray(0)
     private var hue = FloatArray(0)
@@ -405,11 +406,69 @@ class Detector {
                 if (edge) perimeter++
             }
             if (area < 6 || perimeter <= 0) continue
-            val cx = sumX / area
-            val cy = sumY / area
-            val rWork = sqrt(area / PI)
-            val circ = 4.0 * PI * area / (perimeter.toDouble() * perimeter)
-            if (circ < DetectorParams.minCircularity) continue
+            // Iterated 1 px erosion: accept the first core that is disk-like. Thin
+            // structures attached to a ball (cue stick, white guide line) vanish in the
+            // early passes while the ball core survives, so a stick touching a ball no
+            // longer wrecks its circularity. `erased` is reused as the core mask - its
+            // felt-mask job ended two steps ago; `member` holds the previous core.
+            for (k in 0 until area) member[comp[k]] = 1
+            var cx = 0.0
+            var cy = 0.0
+            var rWork = 0.0
+            var accepted = false
+            var pass = 0
+            while (!accepted && pass < 5) {
+                for (k in 0 until area) erased[comp[k]] = 0
+                var coreArea = 0
+                var coreX = 0.0
+                var coreY = 0.0
+                for (k in 0 until area) {
+                    val idx = comp[k]
+                    val px = idx % dw
+                    val py = idx / dw
+                    val inL = px > 0 && member[idx - 1] == 1.toByte()
+                    val inR = px < dw - 1 && member[idx + 1] == 1.toByte()
+                    val inU = py > 0 && member[idx - dw] == 1.toByte()
+                    val inD = py < dh - 1 && member[idx + dw] == 1.toByte()
+                    if (inL && inR && inU && inD) {
+                        erased[idx] = 1
+                        coreArea++
+                        coreX += px + 0.5
+                        coreY += py + 0.5
+                    }
+                }
+                if (coreArea >= 4) {
+                    var corePerim = 0
+                    for (k in 0 until area) {
+                        val idx = comp[k]
+                        if (erased[idx] != 1.toByte()) continue
+                        val px = idx % dw
+                        val py = idx / dw
+                        var edge = false
+                        if (px == 0 || erased[idx - 1] != 1.toByte()) edge = true
+                        if (px == dw - 1 || erased[idx + 1] != 1.toByte()) edge = true
+                        if (py == 0 || erased[idx - dw] != 1.toByte()) edge = true
+                        if (py == dh - 1 || erased[idx + dw] != 1.toByte()) edge = true
+                        if (edge) corePerim++
+                    }
+                    if (corePerim > 0) {
+                        val circ = 4.0 * PI * coreArea / (corePerim.toDouble() * corePerim)
+                        if (circ >= DetectorParams.minCircularity) {
+                            cx = coreX / coreArea
+                            cy = coreY / coreArea
+                            rWork = sqrt(coreArea / PI)
+                            accepted = true
+                        }
+                    }
+                }
+                for (k in 0 until area) member[comp[k]] = erased[comp[k]]
+                pass++
+            }
+            for (k in 0 until area) {
+                member[comp[k]] = 0
+                erased[comp[k]] = 0
+            }
+            if (!accepted) continue
             if (rWork < DetectorParams.ballScaleMin * expectedR || rWork > DetectorParams.ballScaleMax * expectedR) continue
 
             // Median hue inside the 0.6r disc; stripe check on the 0.7r..0.95r ring.
@@ -678,6 +737,7 @@ class Detector {
             mask = ByteArray(size)
             erased = ByteArray(size)
             visited = ByteArray(size)
+            member = ByteArray(size)
             stack = IntArray(size)
             comp = IntArray(size)
             hue = FloatArray(size)

@@ -187,4 +187,52 @@ class PhysicsTest {
         val side = Physics.simulate(balls, Shot(1.0, 0.0, 0.4, 1.0, 0.0))
         assertTrue(abs(finalBall(side, 0).y - 500.0) > 1.0)
     }
+
+    @Test
+    fun cornerPotSinksTheBallIntoTheCornerPocket() {
+        // Cue ball from mid-table straight into the top-left corner pocket (0,0).
+        val balls = listOf(ball(0, 400.0, 400.0))
+        val d = 1.0 / kotlin.math.sqrt(2.0)
+        val res = Physics.simulate(balls, Shot(-d, -d, 0.35))
+        val pockets = res.events.filter { it.kind == Event.Kind.POCKET }
+        assertTrue("corner pocket should capture the ball: ${res.events}", pockets.any { it.a == 0 })
+        assertFalse(finalBall(res, 0).alive)
+    }
+
+    @Test
+    fun maxPowerShotsNeverTunnelOffTheTable() {
+        // Full-power shots in seven directions: the analytic solver must keep every
+        // ball centre on the table (no tunnelling through cushions or pocket jaws).
+        for (deg in doubleArrayOf(0.0, 25.0, 45.0, -35.0, 90.0, -90.0, 160.0)) {
+            val rad = Math.toRadians(deg)
+            val balls = listOf(ball(0, 1000.0, 500.0))
+            val res = Physics.simulate(balls, Shot(kotlin.math.cos(rad), kotlin.math.sin(rad), 1.0))
+            for (p in res.paths.flatMap { it.points }) {
+                assertTrue("shot $deg deg left the table on x=${p.x}", p.x >= -1e-3 && p.x <= TableGeometry.TABLE_W + 1e-3)
+                assertTrue("shot $deg deg left the table on y=${p.y}", p.y >= -1e-3 && p.y <= TableGeometry.TABLE_H + 1e-3)
+            }
+            val b = finalBall(res, 0)
+            if (b.alive) {
+                assertTrue("shot $deg deg ended off-table: (${b.x},${b.y})",
+                    b.x >= b.r - 1e-4 && b.x <= TableGeometry.TABLE_W - b.r + 1e-4)
+                assertTrue("shot $deg deg ended off-table: (${b.x},${b.y})",
+                    b.y >= b.r - 1e-4 && b.y <= TableGeometry.TABLE_H - b.r + 1e-4)
+            }
+        }
+    }
+
+    @Test
+    fun pocketMouthSwallowsNearPocketRailCrossings() {
+        // Ball rolling straight down at x=55: it misses the 42-unit capture circle around
+        // the (0,0) pocket but crosses the top rail inside the 60-unit mouth -> pocketed,
+        // not bounced off an invisible full-length cushion.
+        val near = Physics.simulate(listOf(ball(0, 55.0, 300.0)), Shot(0.0, -1.0, 0.5))
+        val nearPots = near.events.filter { it.kind == Event.Kind.POCKET }
+        assertTrue("mouth should swallow the near-pocket crossing: ${near.events}", nearPots.any { it.a == 0 })
+        // Far from every pocket the same shot must bounce off the cushion instead.
+        val far = Physics.simulate(listOf(ball(0, 500.0, 300.0)), Shot(0.0, -1.0, 0.5))
+        val farCushions = far.events.filter { it.kind == Event.Kind.CUSHION }
+        assertTrue("mid-rail crossing should bounce: ${far.events}", farCushions.isNotEmpty())
+        assertTrue(far.events.none { it.kind == Event.Kind.POCKET && it.a == 0 })
+    }
 }

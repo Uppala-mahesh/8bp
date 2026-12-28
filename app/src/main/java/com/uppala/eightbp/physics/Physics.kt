@@ -42,10 +42,18 @@ data class Params(
     val ballRestitution: Double = 0.95,
     /** Ball-ball Coulomb friction (0..1): tangential impulse = this x normal impulse (throw effect). */
     val ballFriction: Double = 0.06,
-    /** Cushion restitution (0..1): share of normal speed returned at a cushion bounce. Lower = dead cushions. */
-    val cushionRestitution: Double = 0.75,
+    /** Cushion restitution (0..1): share of normal speed returned at a cushion bounce. Lower = dead cushions. 0.80 matches reference pool engines. */
+    val cushionRestitution: Double = 0.80,
     /** Cushion friction (0..1): share of tangential speed lost at a cushion bounce. */
     val cushionFriction: Double = 0.12,
+    /**
+     * Pocket mouth half-width (table units): a rail crossing within this distance of a pocket
+     * centre is swallowed by the mouth (POCKET capture) instead of bouncing off a full-length
+     * cushion, so there is no invisible wall across the pocket jaws. Reference engines use
+     * ~130 mm corner / ~128 mm side mouths on a 2540 mm table -> ~50 units on our 2000-unit
+     * table; 60 keeps the capture circle (POCKET_R) comfortably inside the mouth.
+     */
+    val pocketMouthR: Double = 60.0,
     /** Spin multiplier: scales shot spin at first ball contact and decays a ball's side spin per cushion hit. */
     val spinDecay: Double = 0.85,
     /** Cushion spin kick: tangential dV = spin x cushionSpin x impact speed. Raising = more english off rails. */
@@ -53,7 +61,11 @@ data class Params(
     /** Speed (table units/s) below which a ball counts as at rest. */
     val stopSpeed: Double = 8.0,
     // Extra tunables kept in Params so nothing is hardcoded in the solver.
-    /** Natural-roll ratio: sliding converts to rolling at slideToRollRatio x launch speed (5/7 is the classic value). */
+    /**
+     * Natural-roll ratio: sliding converts to rolling at slideToRollRatio x launch speed.
+     * 5/7 is the exact value implied by the classic slip model (slip decays 7/2 times faster
+     * than velocity, so rolling begins at v = (1 - 1/3.5) v0 = 5/7 v0).
+     */
     val slideToRollRatio: Double = 5.0 / 7.0,
     /** Follow/draw and side-spin impulse strength applied at the cue ball's first ball contact. */
     val spinStrength: Double = 0.20,
@@ -401,18 +413,28 @@ object Physics {
         val minY = b.r
         val maxY = TableGeometry.TABLE_H - b.r
         // A ball resting against a wall and moving into it needs an immediate bounce.
+        // Near a pocket the rail has a mouth: the crossing is swallowed by the pocket
+        // instead of bouncing off a full-length cushion (no invisible wall across the jaws).
         if (b.dirX < -1e-12 && b.x <= minX + 1e-7) {
-            val c = Candidate(0.0, Event.Kind.CUSHION, b.id, -1, true, minX)
+            val mouth = mouthPocketIndex(minX, b.y, params)
+            val c = if (mouth >= 0) Candidate(0.0, Event.Kind.POCKET, b.id, -1, pocketIndex = mouth)
+            else Candidate(0.0, Event.Kind.CUSHION, b.id, -1, true, minX)
             if (best == null || c.t < best.t) best = c
         } else if (b.dirX > 1e-12 && b.x >= maxX - 1e-7) {
-            val c = Candidate(0.0, Event.Kind.CUSHION, b.id, -1, true, maxX)
+            val mouth = mouthPocketIndex(maxX, b.y, params)
+            val c = if (mouth >= 0) Candidate(0.0, Event.Kind.POCKET, b.id, -1, pocketIndex = mouth)
+            else Candidate(0.0, Event.Kind.CUSHION, b.id, -1, true, maxX)
             if (best == null || c.t < best.t) best = c
         }
         if (b.dirY < -1e-12 && b.y <= minY + 1e-7) {
-            val c = Candidate(0.0, Event.Kind.CUSHION, b.id, -1, false, minY)
+            val mouth = mouthPocketIndex(b.x, minY, params)
+            val c = if (mouth >= 0) Candidate(0.0, Event.Kind.POCKET, b.id, -1, pocketIndex = mouth)
+            else Candidate(0.0, Event.Kind.CUSHION, b.id, -1, false, minY)
             if (best == null || c.t < best.t) best = c
         } else if (b.dirY > 1e-12 && b.y >= maxY - 1e-7) {
-            val c = Candidate(0.0, Event.Kind.CUSHION, b.id, -1, false, maxY)
+            val mouth = mouthPocketIndex(b.x, maxY, params)
+            val c = if (mouth >= 0) Candidate(0.0, Event.Kind.POCKET, b.id, -1, pocketIndex = mouth)
+            else Candidate(0.0, Event.Kind.CUSHION, b.id, -1, false, maxY)
             if (best == null || c.t < best.t) best = c
         }
         if (b.dirX < -1e-12) {
@@ -440,7 +462,30 @@ object Physics {
         if (bestS.isFinite() && bestS <= sMax + 1e-6) {
             val t = timeForDistance(bestS, v0, a)
             if (t != null && t <= tLimit + 1e-9 && (best == null || t < best.t)) {
-                best = Candidate(t, Event.Kind.CUSHION, b.id, -1, vertical, wallValue)
+                // Rail crossing point -> pocket mouth swallows near-pocket crossings.
+                val cx = if (vertical) wallValue else b.x + b.dirX * bestS
+                val cy = if (vertical) b.y + b.dirY * bestS else wallValue
+                val mouth = mouthPocketIndex(cx, cy, params)
+                best = if (mouth >= 0) {
+                    Candidate(t, Event.Kind.POCKET, b.id, -1, pocketIndex = mouth)
+                } else {
+                    Candidate(t, Event.Kind.CUSHION, b.id, -1, vertical, wallValue)
+                }
+            }
+        }
+        return best
+    }
+
+    /** Index of the nearest pocket within [Params.pocketMouthR] of (cx,cy), or -1 when none. */
+    private fun mouthPocketIndex(cx: Double, cy: Double, params: Params): Int {
+        var best = -1
+        var bestD = Double.POSITIVE_INFINITY
+        for (pi in TableGeometry.pockets.indices) {
+            val p = TableGeometry.pockets[pi]
+            val d = hypot(cx - p.x, cy - p.y)
+            if (d <= params.pocketMouthR && d < bestD) {
+                bestD = d
+                best = pi
             }
         }
         return best

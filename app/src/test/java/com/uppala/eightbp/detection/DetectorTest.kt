@@ -168,4 +168,129 @@ class DetectorTest {
         val cueDist = hypot(cue!!.x - cueTruth.x, cue.y - cueTruth.y)
         assertTrue("cue ball wrong: $cue dist=$cueDist", cueDist <= 50.0)
     }
+
+    /** Wood background + green felt quad, no balls: the base for focused detector tests. */
+    private fun renderFeltFrame(): IntArray {
+        val buf = IntArray(imgW * imgH)
+        java.util.Arrays.fill(buf, (0xFF shl 24) or (60 shl 16) or (40 shl 8) or 25) // cushion/wood
+        val hPxToTable = TableGeometry.invert(
+            TableGeometry.homography(TableGeometry.tableCorners, cornersPx)
+        )
+        val felt = intArrayOf(20, 130, 75)
+        for (y in 0 until imgH) {
+            for (x in 0 until imgW) {
+                val p = TableGeometry.apply(hPxToTable, x + 0.5, y + 0.5)
+                if (p.x >= 0.0 && p.x <= TableGeometry.TABLE_W && p.y >= 0.0 && p.y <= TableGeometry.TABLE_H) {
+                    setPx(buf, x, y, felt[0], felt[1], felt[2])
+                }
+            }
+        }
+        return buf
+    }
+
+    /** Draws a ball of the given table-space radius at a table-space point. */
+    private fun drawBallScaled(buf: IntArray, pt: Pt, tableRadius: Double, r: Int, g: Int, b: Int) {
+        val h = TableGeometry.homography(TableGeometry.tableCorners, cornersPx)
+        val c = TableGeometry.apply(h, pt.x, pt.y)
+        val e = TableGeometry.apply(h, pt.x + tableRadius, pt.y)
+        val rpx = hypot(e.x - c.x, e.y - c.y)
+        fillDisc(buf, c.x, c.y, rpx, r, g, b)
+    }
+
+    @Test
+    fun sizeFilterKeepsOnlyBallsNearTheExpectedRadius() {
+        // Three white balls at 0.3x, 1.0x and 3.0x the expected radius: only the middle
+        // one sits inside the [0.5x, 2.0x] size window and must be detected.
+        val buf = renderFeltFrame()
+        drawBallScaled(buf, Pt(600.0, 500.0), TableGeometry.BALL_R * 0.3, 250, 250, 250)
+        drawBallScaled(buf, Pt(1000.0, 500.0), TableGeometry.BALL_R * 1.0, 250, 250, 250)
+        drawBallScaled(buf, Pt(1400.0, 500.0), TableGeometry.BALL_R * 3.0, 250, 250, 250)
+        val result = Detector().detect(buf, imgW, imgH, 0L)
+        assertNotNull(result.quad)
+        assertEquals("expected exactly one ball in the size window, got ${result.balls.size}", 1, result.balls.size)
+        val ball = result.balls[0]
+        assertEquals(1000.0, ball.x, 50.0)
+        assertEquals(500.0, ball.y, 50.0)
+    }
+
+    @Test
+    fun colourClassifierLabelsBallsByMedianHue() {
+        // The 16-ball synthetic frame carries one ball per classic colour; each must be
+        // labelled by its median hue (solids 1-8, white cue).
+        val result = Detector().detect(renderSyntheticFrame(), imgW, imgH, 0L)
+        assertEquals(16, result.balls.size)
+
+        fun labelAt(tx: Double, ty: Double): String {
+            val nearest = result.balls.minByOrNull { hypot(it.x - tx, it.y - ty) }
+            assertNotNull("no ball near ($tx,$ty)", nearest)
+            return nearest!!.label
+        }
+        assertEquals("1", labelAt(800.0, 300.0))   // yellow solid (240,210,30)
+        assertEquals("2", labelAt(1150.0, 600.0))  // blue solid (40,70,220)
+        assertEquals("3", labelAt(900.0, 420.0))   // red solid (220,40,45)
+        assertEquals("4", labelAt(1500.0, 720.0))  // purple solid (130,50,170)
+        assertEquals("5", labelAt(1400.0, 300.0))  // orange solid (240,130,30)
+        assertEquals("6", labelAt(700.0, 760.0))   // green solid (170,230,80)
+        assertEquals("7", labelAt(1200.0, 300.0))  // maroon solid (120,30,40)
+        assertEquals("8", labelAt(1300.0, 800.0))  // black (15,15,15)
+    }
+
+    @Test
+    fun cuePickChoosesTheWhiteBallAmongColouredOnes() {
+        // One white ball among coloured ones: the cue pick (lowest mean saturation,
+        // brighter wins ties) must land on the white ball.
+        val buf = renderFeltFrame()
+        drawBallScaled(buf, Pt(500.0, 500.0), TableGeometry.BALL_R, 250, 250, 250) // cue: white
+        drawBallScaled(buf, Pt(900.0, 400.0), TableGeometry.BALL_R, 220, 40, 45)   // red
+        drawBallScaled(buf, Pt(1200.0, 600.0), TableGeometry.BALL_R, 40, 70, 220)  // blue
+        drawBallScaled(buf, Pt(1500.0, 400.0), TableGeometry.BALL_R, 240, 210, 30) // yellow
+        val result = Detector().detect(buf, imgW, imgH, 0L)
+        assertEquals(4, result.balls.size)
+        val cue = result.cue
+        assertNotNull("cue pick failed", cue)
+        assertEquals(500.0, cue!!.x, 50.0)
+        assertEquals(500.0, cue.y, 50.0)
+        assertEquals("cue", cue.label)
+        assertTrue(cue.isCue)
+    }
+
+    @Test
+    fun aimGuideLineSetsAimAngleTowardTheLine() {
+        // White cue ball + a white straight guide line towards +x: the aim estimator
+        // must report an angle near 0 degrees (table space).
+        val buf = renderFeltFrame()
+        drawBallScaled(buf, Pt(500.0, 500.0), TableGeometry.BALL_R, 245, 245, 245)
+        // 3 px thick white line from the cue ball towards (750, 500).
+        val h = TableGeometry.homography(TableGeometry.tableCorners, cornersPx)
+        val a = TableGeometry.apply(h, 500.0, 500.0)
+        val b = TableGeometry.apply(h, 750.0, 500.0)
+        val steps = 60
+        for (i in 0..steps) {
+            val t = i.toDouble() / steps
+            val x = a.x + (b.x - a.x) * t
+            val y = a.y + (b.y - a.y) * t
+            for (dy in -1..1) setPx(buf, x.toInt(), (y + dy).toInt(), 245, 245, 245)
+        }
+        val result = Detector().detect(buf, imgW, imgH, 0L)
+        assertNotNull(result.cue)
+        val aim = result.aimAngleDeg
+        assertTrue("aim should sit near 0 deg (got $aim)", aim <= 15.0 || aim >= 345.0)
+    }
+
+    @Test
+    fun demoSceneRunsThroughTheSamePipeline() {
+        // The Demo table button's fixed scene must be detectable by the same detector:
+        // quad + 16 balls + white cue + a readable power bar.
+        val buf = DemoScene.render(imgW, imgH)
+        val result = Detector().detect(buf, imgW, imgH, 0L)
+        assertNotNull("demo scene must yield a quad", result.quad)
+        assertEquals("expected 16 balls in the demo scene, got ${result.balls.size}", 16, result.balls.size)
+        val cue = result.cue
+        assertNotNull("demo scene must pick the white cue", cue)
+        assertEquals("cue", cue!!.label)
+        assertTrue(cue.isCue)
+        // The demo power bar sits outside the right cushion at ~60% fill.
+        assertNotNull("demo power bar should be read", result.power)
+        assertTrue("demo power near 0.6, got ${result.power}", result.power!! >= 0.3 && result.power!! <= 0.9)
+    }
 }

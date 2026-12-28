@@ -39,4 +39,32 @@ class TableGeometryTest {
         assertTrue(!TableGeometry.pointInQuad(15.0, 5.0, quad))
         assertTrue(!TableGeometry.pointInQuad(-1.0, 5.0, quad))
     }
+
+    @Test
+    fun pocketsSitAtTheSixFixedTablePositions() {
+        val pockets = TableGeometry.pockets
+        assertEquals(6, pockets.size)
+        val expected = listOf(
+            Pt(0.0, 0.0), Pt(1000.0, 0.0), Pt(2000.0, 0.0),
+            Pt(0.0, 1000.0), Pt(1000.0, 1000.0), Pt(2000.0, 1000.0)
+        )
+        for (i in expected.indices) {
+            assertEquals("pocket $i x", expected[i].x, pockets[i].x, 1e-9)
+            assertEquals("pocket $i y", expected[i].y, pockets[i].y, 1e-9)
+        }
+    }
+
+    @Test
+    fun tableCornersRunClockwiseFromTopLeft() {
+        val c = TableGeometry.tableCorners
+        // TL, TR, BR, BL on a 2000x1000 table.
+        assertEquals(0.0, c[0], 1e-9)
+        assertEquals(0.0, c[1], 1e-9)
+        assertEquals(2000.0, c[2], 1e-9)
+        assertEquals(0.0, c[3], 1e-9)
+        assertEquals(2000.0, c[4], 1e-9)
+        assertEquals(1000.0, c[5], 1e-9)
+        assertEquals(0.0, c[6], 1e-9)
+        assertEquals(1000.0, c[7], 1e-9)
+    }
 }
