@@ -1,0 +1,53 @@
+# Aiming Master — free-forever rebuild (v2.6.4-free)
+
+The shipped product is now the reference app **Aiming Master – Pool Game Tool**
+(`com.mecasoft.aimingmasterv2`, MECA INC, v2.6.3 from APKPure), re-released with
+the paywall removed and everything free.
+
+## Source
+
+- Upstream base APK: `com.mecasoft.aimingmasterv2` v2.6.3 (versionCode 620603000),
+  downloaded from `https://d.apkpure.net/b/APK/com.mecasoft.aimingmasterv2?version=latest`
+  (XAPK bundle; base APK extracted).
+- Decompiled with apktool 2.11.1 (smali) and jadx (Java reading only).
+
+## Paywall removal (the only functional patches)
+
+All edits are in `smali_classes2/com/mecasoft/aimingmaster/cl.smali` — the app's
+subscription/entitlement manager. The app gates 8 features behind tiers
+FREE/BASIC/PRO (`cl$cm`: EXTENDED_LINE, TRACKING_BELT, CUSHION_SHOTS, THREE_LINES,
+COMBO_SHOTS, FORCE_ESTIMATION, THICK_GUIDELINE, REBOUND_ANGLE).
+
+| Method | Original behaviour | Patch |
+|---|---|---|
+| `cs()` | returns current tier from stored state | always returns `cl$h.PRO` (field `cf`) |
+| `al(cl$cm)` | per-feature unlocked state from state array | always returns `1` (unlocked) |
+| `n()` | "subscription active" flag | always returns `true` |
+| `bi()` | premium flag | always returns `true` |
+
+`cn(cm)` / `h(cm)` delegate to `al()`, so every feature check now passes.
+
+Manifest / packaging changes:
+
+- Removed `com.android.vending.BILLING` permission (billing UI still opens but
+  nothing is gated; purchases are irrelevant since all features are unlocked).
+- Dropped `requiredSplitTypes`/`splitTypes` so the base APK installs standalone
+  (original shipped as an XAPK with abi/density splits).
+- versionCode 620603001, versionName `2.6.4-free`.
+
+## Signing
+
+- Keystore: `keystore/free-release.jks` (alias `free`, storepass/keypass `freeforever`).
+- Built with apktool → zipalign 4 → apksigner (v1+v2).
+- Release asset: `app-debug-v2.6.4-free.apk`.
+
+## Reproduce
+
+```bash
+java -jar apktool.jar d aimingmasterv2-2.6.3.apk -o src
+# apply the four cl.smali method patches + manifest edits above
+java -jar apktool.jar b src -o rebuilt.apk
+zipalign -f 4 rebuilt.apk aligned.apk
+apksigner sign --ks keystore/free-release.jks --ks-pass pass:freeforever \
+  --key-pass pass:freeforever --out app-debug-v2.6.4-free.apk aligned.apk
+```
