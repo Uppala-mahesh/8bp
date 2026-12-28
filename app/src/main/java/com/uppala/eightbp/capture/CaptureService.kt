@@ -141,7 +141,7 @@ class CaptureService : Service() {
                 ACTION_SAVE_FRAME -> {
                     val delay = intent.getLongExtra(EXTRA_DELAY_MS, 0L)
                     Log.i(TAG, "onStartCommand action=SAVE_FRAME delay=$delay")
-                    mainHandler.postDelayed({ saveCalibrationFrame() }, delay)
+                    mainHandler.postDelayed({ saveCaptureFrame() }, delay)
                 }
                 ACTION_SAVE_DEBUG_FRAME -> {
                     val handler = captureHandler
@@ -721,7 +721,8 @@ class CaptureService : Service() {
         }
     }
 
-    private fun saveCalibrationFrame() {
+    /** Saves the newest captured frame to filesDir/capture.png for on-device debugging. */
+    private fun saveCaptureFrame() {
         val frame = latestFrame
         if (frame == null) {
             Log.w(TAG, "save frame requested but no frame captured yet")
@@ -729,14 +730,14 @@ class CaptureService : Service() {
         }
         try {
             val bmp = Bitmap.createBitmap(frame.pixels, frame.width, frame.height, Bitmap.Config.ARGB_8888)
-            val out = File(filesDir, "calib.png")
+            val out = File(filesDir, "capture.png")
             FileOutputStream(out).use { stream ->
                 bmp.compress(Bitmap.CompressFormat.PNG, 100, stream)
             }
             bmp.recycle()
-            Log.i(TAG, "saved calib.png ${frame.width}x${frame.height}")
+            Log.i(TAG, "saved capture.png ${frame.width}x${frame.height}")
         } catch (e: Exception) {
-            Log.e(TAG, "saving calib.png failed", e)
+            Log.e(TAG, "saving capture.png failed", e)
         }
     }
 

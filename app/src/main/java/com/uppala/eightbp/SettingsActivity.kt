@@ -15,7 +15,7 @@ import com.uppala.eightbp.overlay.OverlayState
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/** Layer toggles, power/spin controls, recalibration and on-demand debug frame capture. */
+/** Layer toggles, power/spin controls and on-demand debug frame capture. */
 class SettingsActivity : AppCompatActivity() {
     private val prefs by lazy { getSharedPreferences(AppSettings.PREFS, MODE_PRIVATE) }
 
