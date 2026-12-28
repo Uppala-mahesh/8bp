@@ -12,7 +12,7 @@ engine (`libbilametery.so`), and renders the predictions over the game.
 
 ## Install
 
-1. Download `app-debug-v2.6.7-free.apk` from the latest GitHub Release
+1. Download `app-debug-v2.6.8-free.apk` from the latest GitHub Release
    (or the repo root). The file must be **~41 MB**.
 2. **Uninstall any existing Aiming Master first** — the Play Store copy is signed with a
    different key, so Android will refuse to "update" it with this build.
@@ -29,7 +29,9 @@ permissions and steps:
 3. Allow **notifications** when asked (foreground capture service).
 4. Enable **Display over other apps** for Aiming Master
    (`Settings → Apps → Aiming Master → Display over other apps`). *This is the most common
-   reason the lines don't show — especially on Xiaomi/Samsung/Realme ROMs.*
+   reason the lines don't show — especially on Xiaomi/Samsung/Realme ROMs.* The free build
+   now opens this screen for you automatically (and posts a notification you can tap) when
+   the permission is missing.
 5. Open your pool game (8 Ball Pool or any pool/billiards game). The aiming lines render on
    top of the table while you play.
 
@@ -60,7 +62,7 @@ Full patch record and repro steps: [`docs/aiming-master-free-patches.md`](docs/a
 
 | Path | Purpose |
 | --- | --- |
-| `app-debug-v2.6.7-free.apk` | The repackaged, free Aiming Master APK (~41 MB, arm64-v8a). |
+| `app-debug-v2.6.8-free.apk` | The repackaged, free Aiming Master APK (~41 MB, arm64-v8a). |
 | `docs/aiming-master-free-patches.md` | Patch record + rebuild/repro steps. |
 | `keystore/free-release.jks` | Signing keystore for the free builds. |
 | `output(IWANTLIKETHESE)/` | Reference material: screenshots, demo videos, source APK. |
@@ -68,5 +70,5 @@ Full patch record and repro steps: [`docs/aiming-master-free-patches.md`](docs/a
 
 ## Versioning
 
-Releases are tagged `vX.Y.Z-free` (e.g. `v2.6.7-free`). The CI workflow skips the Gradle
+Releases are tagged `vX.Y.Z-free` (e.g. `v2.6.8-free`). The CI workflow skips the Gradle
 build for `-free` tags and attaches the APK from the repo to the GitHub Release.

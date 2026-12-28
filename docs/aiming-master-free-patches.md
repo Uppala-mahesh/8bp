@@ -57,6 +57,34 @@ Manifest / packaging changes:
   screen with Premium/Pro unlocked and no paywall. versionCode 620603004,
   versionName `2.6.7-free`.
 
+- **v2.6.8-free (the one where the lines show)**: user report — app installs and
+  opens, 8 Ball Pool installed, but **no aiming lines over the game**. Root cause
+  found in logcat: `WindowManager$BadTokenException: permission denied for window
+  type 2038` — the overlay manager (`ce.au()`) adds three `TYPE_APPLICATION_OVERLAY`
+  windows inside a bare try/catch that swallows the exception, so when the
+  "Display over other apps" permission is missing the overlay silently never
+  appears and nothing ever asks for it. Two patches:
+  1. `w.smali → z(Context)`: the "overlay missing" handler only showed a Toast.
+     Now it launches `Settings.ACTION_MANAGE_OVERLAY_PERMISSION` with a
+     `package:<pkg>` URI (FLAG_ACTIVITY_NEW_TASK), Toast kept as fallback.
+  2. `ce.smali → au()`: before adding the overlay windows, check
+     `Settings.canDrawOverlays()`; if false, launch the same overlay-permission
+     settings screen **and** post a notification (id 100, channel
+     `com.mecasoft.aimingmasterv2`) whose `PendingIntent.getActivity` opens it —
+     needed because Android 14 blocks background activity launches (`BAL_BLOCK`)
+     when the app has no visible window, while a notification tap is
+     user-initiated and always allowed. Also schedules a 2.5 s retry
+     (`sendEmptyMessageDelayed(100110)`) so the overlay appears as soon as the
+     permission is granted, without re-tapping START.
+  Smali gotchas hit while patching (fixed in-tree): `Intent.addFlags` takes
+  `(I)` not `(Intent)`; `NotificationChannel` has no 2-arg constructor (use
+  `(String id, CharSequence name, int importance)`); `const/4` can't hold 100
+  (use `const`). Verified on the Android 14 emulator with the overlay permission
+  denied: START → screen-capture consent → the "Display over other apps" screen
+  opens with Aiming Master listed → after granting, the overlay window
+  (`appop=SYSTEM_ALERT_WINDOW`) and the floating 8-ball control appear over the
+  screen. versionCode 620603005, versionName `2.6.8-free`.
+
 ## Signing
 
 - Keystore: `keystore/free-release.jks` (alias `free`, storepass/keypass `freeforever`).

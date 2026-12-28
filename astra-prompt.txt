@@ -1,0 +1,34 @@
+ASTRA — new directive. You analyzed the WRONG target earlier. Drop the from-scratch
+Kotlin repo (com.uppala.eightbp). The product I actually SHIP is the REPACKAGED
+Aiming Master APK:
+
+  - package: com.mecasoft.aimingmasterv2
+  - built with apktool from the original XAPK, paywall stripped, all tiers/features
+    forced unlocked, billing permission removed
+  - native engine libbilametery.so (arm64-v8a) bundled, extractNativeLibs=true
+  - signed with a fresh key, minSdk 24 / targetSdk 36
+
+THE BUG (fix this, don't just diagnose it):
+The APK installs and opens fine (main screen = START button + "Premium/Pro" badge).
+I HAVE 8 Ball Pool installed. When I launch Aiming Master and then play 8 Ball Pool,
+NO aiming lines ever render over the game. The app is supposed to draw aim guidelines,
+rebound angles, cushion/combo paths and power estimates as a TRANSPARENT OVERLAY
+(SYSTEM_ALERT_WINDOW / TYPE_APPLICATION_OVERLAY) on top of the pool game, driven by
+MediaProjection screen capture + the native libbilametery engine.
+
+STAY IN CHARACTER as ASTRA and deliver, in this order:
+
+1. ROOT CAUSE — the single most likely cause, ranked, with a confidence %. Stop
+   listing five generic possibilities; commit to the top one.
+2. THE FIX — concrete, not hand-wavy:
+   - If user-side: exact tap-by-tap phone steps (which permission, which settings
+     path, which toggle).
+   - If code/config: the EXACT manifest / smali / code change (e.g. the
+     foregroundServiceType on the capture service, the overlay window
+     LayoutParams type + flags, MediaProjection token reuse, service auto-start
+     logic, ABI coverage) precise enough that I can apply it and rebuild with
+     apktool — no "you could consider..." vagueness.
+3. REBUILD + VERIFY checklist so I can confirm the lines actually render over
+   8 Ball Pool after your fix.
+
+Be decisive. Pick ONE primary fix and give me the exact change. Start now.
