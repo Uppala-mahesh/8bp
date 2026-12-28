@@ -27,22 +27,39 @@ data class Shot(
 )
 
 /**
- * Every physical constant and safety limit lives here with a default.
+ * Every physical constant and safety limit lives here with a default, so the solver never
+ * hardcodes a number and tuning means editing one place. Units: table space is 2000 x 1000
+ * (TableGeometry), speeds in table units/second, decelerations in table units/s^2.
  */
 data class Params(
+    /** Peak cue speed at power 1.0 (table units/s). Raising = faster, longer shots. */
     val maxSpeed: Double = 9000.0,
+    /** Sliding deceleration while the cue ball has no natural roll yet (table units/s^2). */
     val slideDecel: Double = 6000.0,
+    /** Deceleration after natural roll is acquired (table units/s^2). Lower = balls run farther. */
     val rollDecel: Double = 4200.0,
+    /** Ball-ball restitution (0..1): share of closing speed returned along the contact normal. */
     val ballRestitution: Double = 0.95,
+    /** Ball-ball Coulomb friction (0..1): tangential impulse = this x normal impulse (throw effect). */
     val ballFriction: Double = 0.06,
+    /** Cushion restitution (0..1): share of normal speed returned at a cushion bounce. Lower = dead cushions. */
     val cushionRestitution: Double = 0.75,
+    /** Cushion friction (0..1): share of tangential speed lost at a cushion bounce. */
     val cushionFriction: Double = 0.12,
+    /** Spin multiplier: scales shot spin at first ball contact and decays a ball's side spin per cushion hit. */
     val spinDecay: Double = 0.85,
+    /** Cushion spin kick: tangential dV = spin x cushionSpin x impact speed. Raising = more english off rails. */
+    val cushionSpin: Double = 0.30,
+    /** Speed (table units/s) below which a ball counts as at rest. */
     val stopSpeed: Double = 8.0,
     // Extra tunables kept in Params so nothing is hardcoded in the solver.
-    val slideToRollRatio: Double = 5.0 / 7.0, // natural roll is acquired at 5/7 of the sliding speed
+    /** Natural-roll ratio: sliding converts to rolling at slideToRollRatio x launch speed (5/7 is the classic value). */
+    val slideToRollRatio: Double = 5.0 / 7.0,
+    /** Follow/draw and side-spin impulse strength applied at the cue ball's first ball contact. */
     val spinStrength: Double = 0.20,
+    /** Simulation horizon in seconds; balls still moving when it expires are frozen where they are. */
     val maxSimTime: Double = 20.0,
+    /** Maximum contact events per shot before the solver gives up (safety against infinite loops). */
     val maxEvents: Int = 200
 ) {
     companion object {
@@ -92,6 +109,9 @@ object Physics {
         var slideEndT: Double = 0.0
         var stopT: Double = 0.0
         var phaseEndT: Double = 0.0
+
+        /** Side spin (-1..1-ish): kicks the rebound tangentially at cushions, decays by spinDecay per hit. */
+        var spin: Double = 0.0
         val path = ArrayList<Pt>()
 
         val vx: Double get() = dirX * speed
@@ -135,7 +155,8 @@ object Physics {
         }
         val cue = bodies.firstOrNull { it.id == cueId && it.alive }
         if (cue != null) {
-            launch(cue, params.maxSpeed * power, dirX, dirY, 0.0, params)
+            // The cue ball starts with the shot's side spin; object balls start spin-free.
+            launch(cue, params.maxSpeed * power, dirX, dirY, 0.0, params, shot.sideSpin)
         }
 
         val events = ArrayList<Event>()
@@ -245,14 +266,18 @@ object Physics {
     // ---------------------------------------------------------------------------------------
     // Motion primitives
 
-    /** Sets up a fresh sliding phase for [speed] along (dirX,dirY), with phase end times. */
+    /**
+     * Sets up a fresh sliding phase for [speed] along (dirX,dirY), with phase end times.
+     * [spin] is the ball's side spin carried into the next phase (0 = no english).
+     */
     private fun launch(
         b: Body,
         speed: Double,
         dirX: Double,
         dirY: Double,
         now: Double,
-        params: Params
+        params: Params,
+        spin: Double = 0.0
     ) {
         val len = hypot(dirX, dirY)
         if (len < 1e-12 || speed <= params.stopSpeed) {
@@ -262,6 +287,7 @@ object Physics {
         b.dirX = dirX / len
         b.dirY = dirY / len
         b.speed = speed
+        b.spin = spin
         b.sliding = true
         b.decel = max(params.slideDecel, 1e-9)
         val vRoll = speed * params.slideToRollRatio
@@ -589,16 +615,23 @@ object Physics {
         }
         var vx = b.vx
         var vy = b.vy
+        val impactSpeed = hypot(vx, vy)
         if (cand.wallVertical) {
             vx = -vx * params.cushionRestitution
             vy *= (1.0 - params.cushionFriction)
+            // Side spin kicks the rebound along the wall: positive spin -> +y tangent.
+            vy += b.spin * params.cushionSpin * impactSpeed
         } else {
             vy = -vy * params.cushionRestitution
             vx *= (1.0 - params.cushionFriction)
+            // Side spin kicks the rebound along the wall: positive spin -> +x tangent.
+            vx += b.spin * params.cushionSpin * impactSpeed
         }
+        // English dies out at every rail.
+        b.spin *= params.spinDecay
         val speed = hypot(vx, vy)
         if (speed > 1e-12) {
-            launch(b, speed, vx / speed, vy / speed, now, params)
+            launch(b, speed, vx / speed, vy / speed, now, params, b.spin)
         } else {
             stopBody(b, now)
         }
@@ -697,8 +730,9 @@ object Physics {
 
         val aspeed = hypot(avx, avy)
         val bspeed = hypot(bvx, bvy)
-        if (aspeed > 0.0) launch(a, aspeed, avx / aspeed, avy / aspeed, now, params) else stopBody(a, now)
-        if (bspeed > 0.0) launch(b, bspeed, bvx / bspeed, bvy / bspeed, now, params) else stopBody(b, now)
+        // Each ball keeps its own side spin across the collision (object balls carry 0).
+        if (aspeed > 0.0) launch(a, aspeed, avx / aspeed, avy / aspeed, now, params, a.spin) else stopBody(a, now)
+        if (bspeed > 0.0) launch(b, bspeed, bvx / bspeed, bvy / bspeed, now, params, b.spin) else stopBody(b, now)
 
         appendPath(a, a.x, a.y)
         appendPath(b, b.x, b.y)
