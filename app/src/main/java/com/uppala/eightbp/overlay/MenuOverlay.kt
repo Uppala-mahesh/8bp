@@ -2,6 +2,7 @@ package com.uppala.eightbp.overlay
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -10,11 +11,10 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
-import android.widget.Switch
 import android.widget.TextView
 import com.uppala.eightbp.AppSettings
 import com.uppala.eightbp.capture.CaptureService
@@ -22,10 +22,10 @@ import java.util.Locale
 import kotlin.math.hypot
 
 /**
- * Small floating "8BP" icon kept over the game. Drag it anywhere; tap it to open a compact
- * menu panel with the line toggles ("lines") and power/spin sliders ("hacks"). The panel
- * writes straight into AppSettings, which the overlay re-reads every frame, so changes are
- * instant with zero interruption of the capture.
+ * Floating "8BP" bubble over the game. Drag it anywhere; tap it to open a modern dark-glass
+ * panel with pill toggles for the overlay layers and tinted sliders for power/spin. Everything
+ * is ON by default, so the assistant is ready the moment capture starts — no manual selection
+ * required. The panel writes straight into AppSettings, which the overlay re-reads every frame.
  */
 class MenuOverlay(private val context: Context) {
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -51,15 +51,17 @@ class MenuOverlay(private val context: Context) {
             val v = TextView(context).apply {
                 text = "8BP"
                 setTextColor(Color.WHITE)
-                setTextSize(12f)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextSize(13f)
                 gravity = Gravity.CENTER
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(OverlayView.OVERLAY_COLOR)
-                    setStroke((2 * density).toInt(), Color.WHITE)
+                    orientation = GradientDrawable.Orientation.TL_BR
+                    colors = intArrayOf(ACCENT, 0xFFB400FF.toInt())
+                    setStroke((2 * density).toInt(), 0xFFFFFFFF.toInt())
                 }
             }
-            val size = (52 * density).toInt()
+            val size = (56 * density).toInt()
             val params = WindowManager.LayoutParams(
                 size,
                 size,
@@ -140,20 +142,39 @@ class MenuOverlay(private val context: Context) {
             val root = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(
-                    (12 * density).toInt(),
-                    (10 * density).toInt(),
-                    (12 * density).toInt(),
-                    (10 * density).toInt()
+                    (16 * density).toInt(),
+                    (14 * density).toInt(),
+                    (16 * density).toInt(),
+                    (14 * density).toInt()
                 )
                 background = GradientDrawable().apply {
-                    cornerRadius = 14 * density
-                    setColor(0xE6121218.toInt())
-                    setStroke((1 * density).toInt(), OverlayView.OVERLAY_COLOR)
+                    cornerRadius = 20 * density
+                    setColor(PANEL_BG)
+                    setStroke((1 * density).toInt(), 0x66FF00FF)
                 }
             }
-            root.addView(header("8BP aim menu"))
 
-            // "Lines": overlay layer toggles.
+            // Header.
+            root.addView(
+                TextView(context).apply {
+                    text = "8BP AIM ASSISTANT"
+                    setTextColor(ACCENT)
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextSize(16f)
+                    setPadding(0, 0, 0, (2 * density).toInt())
+                }
+            )
+            root.addView(
+                TextView(context).apply {
+                    text = "fully automatic · tap a row to toggle"
+                    setTextColor(SUB_TEXT)
+                    setTextSize(11f)
+                    setPadding(0, 0, 0, (10 * density).toInt())
+                }
+            )
+
+            // Layer toggles as pill rows.
+            root.addView(sectionLabel("LAYERS"))
             val toggles = listOf(
                 AppSettings.SHOW_TABLE to "Table outline",
                 AppSettings.SHOW_DETECTION to "Ball rings + labels",
@@ -166,62 +187,44 @@ class MenuOverlay(private val context: Context) {
                 AppSettings.SHOW_SWEEP to "Power sweep fan"
             )
             for ((key, label) in toggles) {
-                root.addView(switchRow(label, prefs.getBoolean(key, true)) { on ->
+                root.addView(pillRow(label, prefs.getBoolean(key, true)) { on ->
                     prefs.edit().putBoolean(key, on).apply()
                     Log.i(TAG, "layer $key=$on")
                 })
             }
 
-            // "Hacks": power and spin sliders.
-            root.addView(header("Power"))
-            val powerLabel = valueLabel(String.format(Locale.US, "%.2f", AppSettings.power(context)))
-            val powerBar = SeekBar(context).apply {
-                max = 90
-                progress = ((AppSettings.power(context) * 100.0).toInt() - 10).coerceIn(0, 90)
-            }
-            powerBar.setOnSeekBarChangeListener(simpleSeek { prog ->
-                val p = (prog + 10) / 100.0
+            // Shot controls.
+            root.addView(sectionLabel("SHOT"))
+            root.addView(sliderRow("Power", String.format(Locale.US, "%.2f", AppSettings.power(context))) { p ->
                 prefs.edit().putFloat(AppSettings.KEY_POWER, p.toFloat()).apply()
-                powerLabel.text = String.format(Locale.US, "%.2f", p)
+                String.format(Locale.US, "%.2f", p)
             })
-            root.addView(powerLabel)
-            root.addView(powerBar)
-
-            root.addView(header("Top / back spin (-1 draw … +1 follow)"))
-            val topLabel = valueLabel(String.format(Locale.US, "%+.2f", AppSettings.topSpin(context)))
-            val topBar = SeekBar(context).apply {
-                max = 200
-                progress = ((AppSettings.topSpin(context) + 1.0) * 100.0).toInt().coerceIn(0, 200)
-            }
-            topBar.setOnSeekBarChangeListener(simpleSeek { prog ->
-                val s = (prog - 100) / 100.0
+            root.addView(sliderRow("Top / back spin", String.format(Locale.US, "%+.2f", AppSettings.topSpin(context))) { s ->
                 prefs.edit().putFloat(AppSettings.KEY_TOP_SPIN, s.toFloat()).apply()
-                topLabel.text = String.format(Locale.US, "%+.2f", s)
+                String.format(Locale.US, "%+.2f", s)
             })
-            root.addView(topLabel)
-            root.addView(topBar)
-
-            root.addView(header("Side spin (-1 … +1)"))
-            val sideLabel = valueLabel(String.format(Locale.US, "%+.2f", AppSettings.sideSpin(context)))
-            val sideBar = SeekBar(context).apply {
-                max = 200
-                progress = ((AppSettings.sideSpin(context) + 1.0) * 100.0).toInt().coerceIn(0, 200)
-            }
-            sideBar.setOnSeekBarChangeListener(simpleSeek { prog ->
-                val s = (prog - 100) / 100.0
+            root.addView(sliderRow("Side spin", String.format(Locale.US, "%+.2f", AppSettings.sideSpin(context))) { s ->
                 prefs.edit().putFloat(AppSettings.KEY_SIDE_SPIN, s.toFloat()).apply()
-                sideLabel.text = String.format(Locale.US, "%+.2f", s)
+                String.format(Locale.US, "%+.2f", s)
             })
-            root.addView(sideLabel)
-            root.addView(sideBar)
 
             // Actions.
             val buttons = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
+                setPadding(0, (12 * density).toInt(), 0, 0)
             }
             buttons.addView(
-                Button(context).apply {
-                    text = "Stop capture"
+                TextView(context).apply {
+                    text = "STOP CAPTURE"
+                    setTextColor(Color.WHITE)
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextSize(13f)
+                    gravity = Gravity.CENTER
+                    setPadding((12 * density).toInt(), (10 * density).toInt(), (12 * density).toInt(), (10 * density).toInt())
+                    background = GradientDrawable().apply {
+                        cornerRadius = 24 * density
+                        setColor(ACCENT)
+                    }
                     setOnClickListener {
                         try {
                             Log.i(TAG, "menu stop pressed")
@@ -238,8 +241,18 @@ class MenuOverlay(private val context: Context) {
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             )
             buttons.addView(
-                Button(context).apply {
-                    text = "Done"
+                TextView(context).apply {
+                    text = "DONE"
+                    setTextColor(ACCENT)
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextSize(13f)
+                    gravity = Gravity.CENTER
+                    setPadding((12 * density).toInt(), (10 * density).toInt(), (12 * density).toInt(), (10 * density).toInt())
+                    background = GradientDrawable().apply {
+                        cornerRadius = 24 * density
+                        setColor(PANEL_BG)
+                        setStroke((1 * density).toInt(), ACCENT)
+                    }
                     setOnClickListener { closePanel() }
                 },
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -247,11 +260,12 @@ class MenuOverlay(private val context: Context) {
             root.addView(buttons)
 
             val screenH = screenMetrics().second
-            val panelH = minOf((620 * density).toInt(), (screenH * 0.78).toInt())
+            val panelH = minOf((640 * density).toInt(), (screenH * 0.78).toInt())
             val view = ScrollView(context).apply { addView(root) }
             val ip = iconParams
+            val panelW = (288 * density).toInt()
             val params = WindowManager.LayoutParams(
-                (264 * density).toInt(),
+                panelW,
                 panelH,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -259,8 +273,8 @@ class MenuOverlay(private val context: Context) {
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = (ip?.x ?: (16 * density).toInt()).coerceIn(0, maxOf(0, screenMetrics().first - (264 * density).toInt()))
-                y = ((ip?.y ?: 0) + (60 * density).toInt()).coerceIn(0, maxOf(0, screenH - panelH))
+                x = (ip?.x ?: (16 * density).toInt()).coerceIn(0, maxOf(0, screenMetrics().first - panelW))
+                y = ((ip?.y ?: 0) + (64 * density).toInt()).coerceIn(0, maxOf(0, screenH - panelH))
             }
             wm.addView(view, params)
             panel = view
@@ -284,36 +298,129 @@ class MenuOverlay(private val context: Context) {
         panelOpen = false
     }
 
-    private fun header(title: String) = TextView(context).apply {
+    private fun sectionLabel(title: String) = TextView(context).apply {
         text = title
-        setTextColor(OverlayView.OVERLAY_COLOR)
-        setTextSize(15f)
-        setPadding(0, (8 * density).toInt(), 0, (2 * density).toInt())
+        setTextColor(SUB_TEXT)
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
+        setTextSize(11f)
+        setPadding(0, (10 * density).toInt(), 0, (4 * density).toInt())
     }
 
-    private fun valueLabel(text: String) = TextView(context).apply {
-        this.text = text
-        setTextColor(Color.WHITE)
-        setTextSize(12f)
+    /** One toggle row: label on the left, magenta pill switch on the right. */
+    private fun pillRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit): View {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, (5 * density).toInt(), 0, (5 * density).toInt())
+        }
+        row.addView(
+            TextView(context).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                setTextSize(13f)
+            },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        val pill = FrameLayout(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                (46 * density).toInt(),
+                (26 * density).toInt()
+            )
+        }
+        val track = View(context)
+        track.layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        )
+        val knob = View(context)
+        val knobSize = (20 * density).toInt()
+        knob.layoutParams = FrameLayout.LayoutParams(knobSize, knobSize).apply {
+            gravity = Gravity.CENTER_VERTICAL or
+                (if (checked) Gravity.END else Gravity.START)
+            marginStart = (3 * density).toInt()
+            marginEnd = (3 * density).toInt()
+        }
+        knob.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.WHITE)
+        }
+        fun paint(on: Boolean) {
+            track.background = GradientDrawable().apply {
+                cornerRadius = 13 * density
+                setColor(if (on) ACCENT else 0xFF3A3A4A.toInt())
+            }
+            val lp = knob.layoutParams as FrameLayout.LayoutParams
+            lp.gravity = Gravity.CENTER_VERTICAL or (if (on) Gravity.END else Gravity.START)
+            knob.layoutParams = lp
+        }
+        paint(checked)
+        pill.addView(track)
+        pill.addView(knob)
+        var on = checked
+        row.setOnClickListener {
+            on = !on
+            paint(on)
+            onChange(on)
+        }
+        row.addView(pill)
+        return row
     }
 
-    private fun switchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit): Switch {
-        return Switch(context).apply {
-            this.text = label
-            setTextColor(Color.WHITE)
+    /** One slider row: label + live value on top, tinted SeekBar below. */
+    private fun sliderRow(label: String, value: String, map: (Double) -> String): View {
+        val col = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, (4 * density).toInt(), 0, (4 * density).toInt())
+        }
+        val head = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        head.addView(
+            TextView(context).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                setTextSize(13f)
+            },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        val valueView = TextView(context).apply {
+            text = value
+            setTextColor(ACCENT)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextSize(13f)
-            isChecked = checked
-            setOnCheckedChangeListener { _, isChecked -> onChange(isChecked) }
         }
-    }
-
-    private fun simpleSeek(onChange: (Int) -> Unit) = object : SeekBar.OnSeekBarChangeListener {
-        override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-            if (fromUser) onChange(progress)
+        head.addView(valueView)
+        col.addView(head)
+        val seek = SeekBar(context).apply {
+            thumbTintList = ColorStateList.valueOf(ACCENT)
+            progressTintList = ColorStateList.valueOf(ACCENT)
+            secondaryProgressTintList = ColorStateList.valueOf(0x40FF00FF)
         }
+        val isPower = label == "Power"
+        val key = when (label) {
+            "Power" -> AppSettings.KEY_POWER
+            "Top / back spin" -> AppSettings.KEY_TOP_SPIN
+            else -> AppSettings.KEY_SIDE_SPIN
+        }
+        val initial = if (isPower) AppSettings.power(context)
+        else if (label.contains("Top")) AppSettings.topSpin(context) else AppSettings.sideSpin(context)
+        seek.max = if (isPower) 90 else 200
+        seek.progress = (if (isPower) (initial * 100.0).toInt() - 10 else ((initial + 1.0) * 100.0).toInt())
+            .coerceIn(0, seek.max)
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                val v = if (isPower) (progress + 10) / 100.0 else (progress - 100) / 100.0
+                valueView.text = map(v)
+                prefs.edit().putFloat(key, v.toFloat()).apply()
+                Log.i(TAG, "$key=$v")
+            }
 
-        override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-        override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+        col.addView(seek)
+        return col
     }
 
     /** Real screen size in px, preferring the modern window metrics API. */
@@ -336,5 +443,8 @@ class MenuOverlay(private val context: Context) {
 
     companion object {
         private const val TAG = "8BP"
+        private val ACCENT = OverlayView.OVERLAY_COLOR
+        private val PANEL_BG = 0xF214141C.toInt()
+        private val SUB_TEXT = 0xFFB8B8C8.toInt()
     }
 }

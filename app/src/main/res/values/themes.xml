@@ -1,5 +1,10 @@
 <resources>
-    <style name="Theme.EightBP" parent="Theme.AppCompat.DayNight.NoActionBar">
-        <item name="android:windowBackground">@android:color/black</item>
+    <style name="Theme.EightBP" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/page_bg</item>
+        <item name="colorAccent">#FFFF00FF</item>
+        <item name="colorPrimary">#FFFF00FF</item>
+        <item name="android:colorBackground">@color/page_bg</item>
     </style>
+
+    <color name="page_bg">#FF101815</color>
 </resources>

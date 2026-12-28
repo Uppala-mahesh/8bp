@@ -1,6 +1,7 @@
 package com.uppala.eightbp
 
 import android.content.Intent
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.widget.Button
 import android.widget.LinearLayout
@@ -24,10 +25,22 @@ class SettingsActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 64, 48, 64)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                orientation = GradientDrawable.Orientation.TL_BR
+                colors = intArrayOf(0xFF1A2320.toInt(), 0xFF0D1411.toInt())
+            }
         }
         root.addView(TextView(this).apply {
             text = "Settings"
+            setTextColor(android.graphics.Color.WHITE)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
             textSize = 24f
+        })
+        root.addView(TextView(this).apply {
+            text = "100% free · everything unlocked"
+            setTextColor(0xFFB8C4BE.toInt())
+            textSize = 13f
+            setPadding(0, 4, 0, 0)
         })
 
         root.addView(sectionHeader("Overlay layers"))
@@ -149,6 +162,8 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun sectionHeader(title: String) = TextView(this).apply {
         text = title
+        setTextColor(0xFFE8C15A.toInt())
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
         textSize = 16f
         setPadding(0, 32, 0, 8)
     }

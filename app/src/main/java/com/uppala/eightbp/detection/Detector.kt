@@ -115,6 +115,19 @@ object DetectorParams {
 
     /** Power bar: a pixel counts as filled when its saturation exceeds this. */
     const val barFilledSat = 0.6
+
+    /** Screen-edge power slider: a row counts as track when its brightest pixel >= this value. */
+    const val barEdgeVal = 0.45
+
+    /** Screen-edge power slider: a row counts as filled when bright or strongly coloured. */
+    const val barEdgeFilledVal = 0.60
+    const val barEdgeFilledSat = 0.70
+
+    /** Screen-edge power slider: the bar must cover this fraction of the scanned height. */
+    const val barEdgeMinFrac = 0.15
+
+    /** Adaptive felt match: max sum of per-channel |RGB - central median| for any table theme. */
+    const val feltAdaptiveL1 = 150
 }
 
 /** A ball in table space with its detected identity. */
@@ -218,16 +231,53 @@ class Detector {
             }
         }
 
-        // 2. Felt mask (HSV): green and blue cloth. Overlay-erased pixels get their own
-        //    value 2 so rings/strokes never become ball blobs but keep balls connected.
+        // 2. Felt mask: HSV cloth windows (green/blue) OR an adaptive RGB match against the
+        //    median colour of the central patch, so ANY table theme (orange, gold, purple,
+        //    red) counts as felt. Overlay-erased pixels get their own value 2 so rings/strokes
+        //    never become ball blobs but keep balls connected.
+        val cx0 = (0.30 * dw).toInt()
+        val cx1 = (0.70 * dw).toInt()
+        val cy0 = (0.35 * dh).toInt()
+        val cy1 = (0.65 * dh).toInt()
+        val nSample = max(1, ((cx1 - cx0) / 4) * ((cy1 - cy0) / 4))
+        val rs = IntArray(nSample)
+        val gs = IntArray(nSample)
+        val bs = IntArray(nSample)
+        var n = 0
+        var sy = cy0
+        while (sy < cy1) {
+            var sx = cx0
+            while (sx < cx1) {
+                if (n < nSample) {
+                    val p = work[sy * dw + sx]
+                    rs[n] = (p ushr 16) and 0xFF
+                    gs[n] = (p ushr 8) and 0xFF
+                    bs[n] = p and 0xFF
+                    n++
+                }
+                sx += 4
+            }
+            sy += 4
+        }
+        rs.sort(0, n)
+        gs.sort(0, n)
+        bs.sort(0, n)
+        val refR = rs[n / 2]
+        val refG = gs[n / 2]
+        val refB = bs[n / 2]
         for (i in 0 until dw * dh) {
             val h = hue[i].toDouble()
             val s = sat[i].toDouble()
             val v = valA[i].toDouble()
-            val felt = ((h in DetectorParams.feltHueLow1..DetectorParams.feltHueHigh1) ||
+            val hsvFelt = ((h in DetectorParams.feltHueLow1..DetectorParams.feltHueHigh1) ||
                 (h in DetectorParams.feltHueLow2..DetectorParams.feltHueHigh2)) &&
                 s >= DetectorParams.feltSatMin && s <= DetectorParams.feltSatMax &&
                 v >= DetectorParams.feltValMin && v <= DetectorParams.feltValMax
+            val p = work[i]
+            val rgbFelt = abs(((p ushr 16) and 0xFF) - refR) +
+                abs(((p ushr 8) and 0xFF) - refG) +
+                abs((p and 0xFF) - refB) <= DetectorParams.feltAdaptiveL1
+            val felt = hsvFelt || rgbFelt
             mask[i] = if (erased[i] != 0.toByte()) 2 else if (felt) 1 else 0
         }
 
@@ -517,10 +567,12 @@ class Detector {
             )
         }
         if (balls.isEmpty()) {
+            // Still read the power slider: the assistant should be prediction-ready even
+            // before the first ball is recognised (e.g. ball-in-hand / menus over the felt).
             return DetectionResult(
                 quadFrac, emptyList(), null,
                 estimateAim(null, hTableToWork, hWorkToTable),
-                null, updateMoving(emptyList(), nowMs), nowMs
+                readPowerBar(quadPx), updateMoving(emptyList(), nowMs), nowMs
             )
         }
 
@@ -691,6 +743,58 @@ class Detector {
                 val frac = (filledRows.toDouble() / totalRows).coerceIn(0.0, 1.0)
                 if (span > bestSpan) {
                     bestSpan = span
+                    best = frac
+                }
+            }
+        }
+        if (best != null) return best
+
+        // 8 Ball Pool also draws a vertical power slider OUTSIDE the table near the screen
+        // edge (the stroke the player drags for strength): find the tallest bright vertical
+        // run and return its filled fraction (bright/coloured rows over track rows).
+        val span = (yBot - yTop).coerceAtLeast(1)
+        for (fx in doubleArrayOf(0.055, 0.945)) {
+            val cx = (fx * dw).toInt()
+            val eBand = max(6, (0.05 * dw).toInt())
+            val y0 = max(0, yTop - (0.1 * span).toInt())
+            val y1 = min(dh - 1, yBot + (0.1 * span).toInt())
+            var run = 0
+            var runStart = -1
+            var bestRun = 0
+            var bestStart = -1
+            for (y in y0..y1) {
+                var bright = false
+                for (x in (cx - eBand / 2) until (cx + eBand / 2)) {
+                    if (x !in 0 until dw) continue
+                    if (valA[y * dw + x] >= DetectorParams.barEdgeVal) {
+                        bright = true
+                        break
+                    }
+                }
+                if (bright) {
+                    if (run == 0) runStart = y
+                    run++
+                    if (run > bestRun) {
+                        bestRun = run
+                        bestStart = runStart
+                    }
+                } else run = 0
+            }
+            if (bestRun >= DetectorParams.barEdgeMinFrac * (y1 - y0)) {
+                var filled = 0
+                for (y in bestStart until bestStart + bestRun) {
+                    for (x in (cx - eBand / 2) until (cx + eBand / 2)) {
+                        if (x !in 0 until dw) continue
+                        val i = y * dw + x
+                        if (valA[i] >= DetectorParams.barEdgeFilledVal || sat[i] >= DetectorParams.barEdgeFilledSat) {
+                            filled++
+                            break
+                        }
+                    }
+                }
+                val frac = (filled.toDouble() / bestRun).coerceIn(0.05, 1.0)
+                if (bestRun > bestSpan) {
+                    bestSpan = bestRun
                     best = frac
                 }
             }

@@ -170,13 +170,12 @@ class DetectorTest {
     }
 
     /** Wood background + green felt quad, no balls: the base for focused detector tests. */
-    private fun renderFeltFrame(): IntArray {
+    private fun renderFeltFrame(felt: IntArray = intArrayOf(20, 130, 75)): IntArray {
         val buf = IntArray(imgW * imgH)
         java.util.Arrays.fill(buf, (0xFF shl 24) or (60 shl 16) or (40 shl 8) or 25) // cushion/wood
         val hPxToTable = TableGeometry.invert(
             TableGeometry.homography(TableGeometry.tableCorners, cornersPx)
         )
-        val felt = intArrayOf(20, 130, 75)
         for (y in 0 until imgH) {
             for (x in 0 until imgW) {
                 val p = TableGeometry.apply(hPxToTable, x + 0.5, y + 0.5)
@@ -292,5 +291,41 @@ class DetectorTest {
         // The demo power bar sits outside the right cushion at ~60% fill.
         assertNotNull("demo power bar should be read", result.power)
         assertTrue("demo power near 0.6, got ${result.power}", result.power!! >= 0.3 && result.power!! <= 0.9)
+    }
+
+    @Test
+    fun orangeFeltTableIsAlsoDetected() {
+        // Real 8 Ball Pool tables are not always green: an orange/gold theme must still
+        // yield quad + balls + white cue through the adaptive felt match.
+        val buf = renderFeltFrame(intArrayOf(200, 120, 30))
+        drawBallScaled(buf, Pt(500.0, 500.0), TableGeometry.BALL_R, 250, 250, 250) // white cue
+        drawBallScaled(buf, Pt(900.0, 400.0), TableGeometry.BALL_R, 220, 40, 45)   // red
+        drawBallScaled(buf, Pt(1200.0, 600.0), TableGeometry.BALL_R, 40, 70, 220)  // blue
+        val result = Detector().detect(buf, imgW, imgH, 0L)
+        assertNotNull("orange felt must yield a quad", result.quad)
+        assertEquals("expected 3 balls, got ${result.balls.size}", 3, result.balls.size)
+        val cue = result.cue
+        assertNotNull(cue)
+        assertEquals(500.0, cue!!.x, 50.0)
+        assertEquals(500.0, cue.y, 50.0)
+    }
+
+    @Test
+    fun edgePowerSliderIsReadAsDraggedStrength() {
+        // 8 Ball Pool's strength slider is a vertical bar at the screen's left edge,
+        // outside the table: grey track on top, bright fill below -> power ~0.5.
+        val buf = renderFeltFrame()
+        val barX0 = (0.045 * imgW).toInt()
+        val barX1 = (0.068 * imgW).toInt()
+        val y0 = (0.35 * imgH).toInt()
+        val yMid = (0.55 * imgH).toInt()
+        val y1 = (0.75 * imgH).toInt()
+        for (y in y0 until y1) {
+            val c = if (y < yMid) 140 else 235 // track vs filled
+            for (x in barX0 until barX1) setPx(buf, x, y, c, c, c)
+        }
+        val result = Detector().detect(buf, imgW, imgH, 0L)
+        assertNotNull("edge slider should be read as power", result.power)
+        assertTrue("edge power near 0.5, got ${result.power}", result.power!! >= 0.3 && result.power!! <= 0.7)
     }
 }
