@@ -107,15 +107,18 @@ push/PR; pushes of `v*` tags create a GitHub Release with `app-debug.apk` attach
 - **Table space** is `2000 x 1000` units, ball radius `22.5`, pocket radius `42`, with
   pockets at the four corners and `(1000, 0)` / `(1000, 1000)`. The playable rectangle is
   the inner cushion-nose rectangle, recovered automatically each frame.
-- **Detector**: downsampled to 480 px width; HSV felt mask (green + blue hues, tolerances
-  around the measured felt colour); largest region and its four extreme points give the
+- **Detector**: downsampled to 480 px width; HSV felt mask (green + blue hues) OR an
+  adaptive RGB match against the median colour of the central patch, so any table theme
+  (orange, gold, purple) counts as felt; largest region and its four extreme points give the
   homography to table space; balls are non-felt blobs inside the quad with circularity
   >= 0.72 (erosion-based acceptance so thin cue/aim structures don't wreck it) and radius
   within `[0.5x, 2.0x]` of the expected disk radius; pocket-adjacent blobs are rejected;
   ball colours come from median hue (stripes get +8). The cue ball is the lowest
   mean-saturation blob, with a saturation tolerance before brightness tie-breaking so a
   dark 8-ball cannot beat the white cue ball. Aim is the longest thin bright straight
-  run touching the cue ball; the power bar is scanned on BOTH table edges. Detection is
+  run touching the cue ball; the power bar is scanned at BOTH table edges AND the
+  screen-edge vertical strength slider 8 Ball Pool draws outside the table (filled
+  fraction = dragged strength). Detection is
   gated on the balls being still (0.5 s) and the last quad is held for 3 s through menus.
 - **Aim detection**: rays from the cue ball in table space are scored for white/grey
   non-felt pixels (the game's aim guideline). The best angle is smoothed with a 5-frame
@@ -168,6 +171,10 @@ push/PR; pushes of `v*` tags create a GitHub Release with `app-debug.apk` attach
 - `v1.3.0` STEP 3 — physics polish: documented Params, cushion side spin, per-ball spin.
 - `v1.4.0` STEP 4 — expanded JUnit suite (25 tests), Demo table fallback scene,
   research-backed pocket mouths and cushion restitution.
+- `v1.5.0` — Aiming Master-style rebrand: dark free-forever UI with big START pill and
+  feature card, adaptive felt mask for ANY table colour (orange/gold included),
+  screen-edge power-slider reading (the strength the player drags), power read even
+  before balls are detected.
 
 **Device check pending**: this repository was built and unit-tested in a Codespace without
 an Android device or emulator. On-device items still needing a real-phone pass are the
