@@ -46,6 +46,17 @@ Manifest / packaging changes:
   versionName `2.6.6-free`. Installers must also uninstall any existing
   Play-Store Aiming Master first (different signing key, same package name).
 
+- **v2.6.7-free (the one that installs)**: on-device/emulator install still
+  failed with `INSTALL_FAILED_INVALID_APK: Failed to extract native libraries,
+  res=-2`. Root cause: apktool stores `libbilametery.so` **Deflate-compressed**,
+  but the original manifest declares `extractNativeLibs="false"`, which
+  requires native libs stored *uncompressed*. Fix: set
+  `android:extractNativeLibs="true"` in the manifest so the installer extracts
+  the compressed lib at install time. Verified by installing and launching on a
+  real Android 14 (API 34) emulator: install succeeded, app opened to its main
+  screen with Premium/Pro unlocked and no paywall. versionCode 620603004,
+  versionName `2.6.7-free`.
+
 ## Signing
 
 - Keystore: `keystore/free-release.jks` (alias `free`, storepass/keypass `freeforever`).
