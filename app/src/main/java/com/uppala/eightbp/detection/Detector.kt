@@ -2,123 +2,189 @@ package com.uppala.eightbp.detection
 
 import com.uppala.eightbp.geometry.Pt
 import com.uppala.eightbp.geometry.TableGeometry
-import java.util.ArrayDeque
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.sin
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * All detection tuning knobs live here.
- *
- * - feltTolerance: maximum |dr|+|dg|+|db| from the median felt colour still treated as felt.
- *   Raising it treats more highlights/shadows as felt (fewer false blobs, may hide dim balls);
- *   lowering it makes more of the table a candidate blob (slower, more noise).
- * - minCircularity: minimum 4*pi*area/perimeter^2 for a blob to be kept. Raising it rejects
- *   more irregular blobs (and may drop partially occluded balls); lowering it accepts more
- *   noise such as pocket rims or overlay remnants.
- * - ballAreaScaleMin / ballAreaScaleMax: allowed range of the blob radius relative to the
- *   expected ball radius derived from the calibrated quad. Raising the min ignores small
- *   specks; lowering it lets small fragments through. Raising the max tolerates bigger blobs;
- *   lowering it rejects pockets and merged blobs.
- * - overlayRMin / overlayBMin / overlayGMax: own-overlay mask for near-magenta pixels.
- *   Raising R/B or lowering G makes the mask tighter (fewer real pixels erased but overlay
- *   remnants may leak into detection); lowering R/B or raising G masks more aggressively.
- * - targetWidth: downsampled working-buffer width. Raising it improves accuracy and costs CPU;
- *   lowering it speeds processing up and loses small balls.
- * - pocketExclusionScale: blobs whose centroid is within POCKET_R * this of a pocket centre
- *   are rejected as pocket/rim noise. Raising it rejects more near-pocket noise but can hide
- *   balls hanging in the jaws; lowering it risks detecting pocket circles as balls.
- * - temporalWindow / temporalMatchDist: 3-frame median and proximity gate in table units.
- *   Raising the window smooths jitter more but adds latency; raising match distance risks
- *   mixing two nearby balls into one track.
+ * Every detection knob. Changing one changes the corresponding behaviour; nothing is
+ * hardcoded anywhere else in the detector.
  */
 object DetectorParams {
-    const val feltTolerance: Int = 45
-    const val minCircularity: Double = 0.72
-    const val ballAreaScaleMin: Double = 0.25
-    const val ballAreaScaleMax: Double = 3.0
-    const val overlayRMin: Int = 200
-    const val overlayBMin: Int = 200
-    const val overlayGMax: Int = 100
-    const val targetWidth: Int = 480
-    const val pocketExclusionScale: Double = 1.25
-    const val temporalWindow: Int = 3
-    const val temporalMatchDist: Double = 40.0
+    /** Working-buffer width in px. Raising = more accurate but slower per frame. */
+    const val targetWidth = 640
+
+    /** Felt hue windows in degrees: green cloth (window 1) and blue/teal cloth (window 2). */
+    val feltHueLow1 = 75.0
+    val feltHueHigh1 = 165.0
+    val feltHueLow2 = 165.0
+    val feltHueHigh2 = 285.0
+
+    /** Felt saturation lower bound. Raising = stricter cloth match, fewer false felt pixels. */
+    const val feltSatMin = 0.12
+
+    /** Felt saturation upper bound. Raising = accepts more saturated cloth (bright tables). */
+    const val feltSatMax = 0.90
+
+    /** Felt value lower bound. Raising = rejects dim cloth (dark themes) as felt less often. */
+    const val feltValMin = 0.12
+
+    /** Felt value upper bound. Raising = accepts brighter cloth highlights. */
+    const val feltValMax = 0.98
+
+    /** Largest felt region must cover this fraction of the frame, else no quad this frame. */
+    const val feltMinAreaFrac = 0.04
+
+    /** Hue tolerance around the dominant felt hue when refining the mask. Raising = looser cloth match. */
+    const val feltRefHueTol = 45.0
+
+    /** Saturation tolerance around the dominant felt saturation when refining the mask. */
+    const val feltRefSatTol = 0.40
+
+    /** Value tolerance around the dominant felt value when refining the mask. */
+    const val feltRefValTol = 0.40
+
+    /** Minimum 4*pi*area/boundaryPixels^2 for a blob to count as a ball. Raising = fewer false balls. */
+    const val minCircularity = 0.72
+
+    /** Minimum ball radius relative to expected (22.5 units scaled by quad height). */
+    const val ballScaleMin = 0.5
+
+    /** Maximum ball radius relative to expected. Raising = tolerates merged blobs. */
+    const val ballScaleMax = 2.0
+
+    /**
+     * A blob whose centre is within this multiple of POCKET_R of a pocket centre is a pocket,
+     * not a ball. 1.2x also rejects edge pockets whose visible disc is clipped by the table
+     * edge, shifting their centroid ~45 units inward.
+     */
+    const val pocketRejectionR = 1.2
+
+    /** Overlay pixels exactly this colour are erased to black before detection. */
+    const val overlayExact = 0xFFFF00FF.toInt()
+
+    /** Near-magenta erase bounds (catches alpha-blended overlay strokes). */
+    const val overlayNearR = 180
+    const val overlayNearG = 120
+    const val overlayNearB = 180
+
+    /** Cue tie-break: within this saturation difference the brighter ball wins. */
+    const val cueSatTie = 0.05
+
+    /** Ring mean saturation below this (with body saturation above stripeBodySatMin) marks a stripe. */
+    const val stripeRingSatMax = 0.55
+
+    /** Body mean saturation above this allows a ball to be a stripe candidate. */
+    const val stripeBodySatMin = 0.15
+
+    /** Aim ray angular step in degrees. Raising = faster, coarser aim. */
+    const val aimStepDeg = 2
+
+    /** How far along each aim ray we march, in table units. */
+    const val aimMaxDist = 320.0
+
+    /** Longest thin bright run (work px) that still counts as an aim line. */
+    const val aimMinRun = 8
+
+    /** A pixel is "aim-line bright" when its value exceeds this. */
+    const val aimBrightVal = 0.55
+
+    /** A pixel is "aim-line thin" when its saturation is below this. */
+    const val aimThinSat = 0.35
+
+    /** A ball counts as moved when it travels more than this in table units between frames. */
+    const val movingDist = 30.0
+
+    /** Balls must be still this long before predictions resume. */
+    const val stillMs = 500.0
+
+    /** A quad is reused for this long while the table is not visible (menu/popup). */
+    const val staleQuadMs = 3000.0
+
+    /** Power bar: fraction of quad height a vertical bar candidate must span. */
+    const val barMinSpanFrac = 0.25
+
+    /** Power bar: a pixel counts as filled when its value exceeds this. */
+    const val barFilledVal = 0.5
+
+    /** Power bar: a pixel counts as filled when its saturation exceeds this. */
+    const val barFilledSat = 0.6
 }
 
-/** Ball centre in table space (0..2000 x 0..1000) and estimated radius in table units. */
-data class DetectedBall(val x: Double, val y: Double, val radius: Double)
-
-/** Blob annotation in full-frame fractions (x and y relative to width/height, radius relative to width). */
-data class BlobDebug(val xFrac: Double, val yFrac: Double, val radiusFrac: Double, val kept: Boolean)
-
-data class DetectionResult(
-    val balls: List<DetectedBall>,
-    val cue: DetectedBall?,
-    val debug: List<BlobDebug>,
-    val workWidth: Int,
-    val workHeight: Int,
-    val aimAngleDeg: Double
+/** A ball in table space with its detected identity. */
+data class DetectedBall(
+    val x: Double,
+    val y: Double,
+    val radius: Double,
+    val label: String = "?",
+    val isCue: Boolean = false,
+    val striped: Boolean = false,
+    val hueDeg: Double = 0.0,
+    val meanSat: Double = 0.0,
+    val meanVal: Double = 0.0
 )
 
 /**
- * Pure-Kotlin screen-vision detector. Operates on an ARGB IntArray and an immutable calibrated
- * table quad (corners as fractions of full-frame width/height, in TL,TR,BR,BL order).
+ * One frame of automatic detection. [quad] holds TL,TR,BR,BL as fractions of frame
+ * width/height, or null when no table is visible (and none was seen in the last 3 s).
+ */
+data class DetectionResult(
+    val quad: DoubleArray?,
+    val balls: List<DetectedBall>,
+    val cue: DetectedBall?,
+    val aimAngleDeg: Double,
+    val power: Double?,
+    val moving: Boolean,
+    val nowMs: Long
+)
+
+/**
+ * Pure-Kotlin automatic table/ball detector. No calibration, no user input:
+ * HSV felt mask -> largest region -> extreme points -> homography -> pockets computed ->
+ * ball blobs -> cue pick -> colour labels -> aim line -> power bar -> movement gate.
  */
 class Detector {
     private var work = IntArray(0)
-    private var state = ByteArray(0)
+    private var mask = ByteArray(0)
+    private var erased = ByteArray(0)
+    private var visited = ByteArray(0)
     private var stack = IntArray(0)
+    private var comp = IntArray(0)
+    private var hue = FloatArray(0)
+    private var sat = FloatArray(0)
+    private var valA = FloatArray(0)
     private var dw = 0
     private var dh = 0
-    private var tracks = ArrayList<Track>()
+
+    private var lastQuad: DoubleArray? = null
+    private var lastQuadMs = 0L
+    private var lastBalls: List<Pt> = emptyList()
+    private var stillSinceMs = 0L
+    private var moving = false
     private val aimHistory = ArrayDeque<Double>()
     private var lastAimDeg = 0.0
 
-    private class RawBlob(
-        val x: Double,
-        val y: Double,
-        val radius: Double,
-        val saturation: Double,
-        val brightness: Double
-    )
-
-    private class Track(
-        val xs: ArrayDeque<Double>,
-        val ys: ArrayDeque<Double>,
-        var lastX: Double,
-        var lastY: Double,
-        var missed: Int
-    )
-
     fun reset() {
-        tracks.clear()
+        lastQuad = null
+        lastQuadMs = 0L
+        lastBalls = emptyList()
+        moving = false
+        stillSinceMs = 0L
         aimHistory.clear()
         lastAimDeg = 0.0
     }
 
-    /**
-     * Detects balls in a full ARGB frame. [cornersFrac] holds x0,y0 ... x3,y3 as fractions of
-     * frame width/height for TL, TR, BR, BL. [nowMs] is only used for interface symmetry.
-     */
-    fun detect(frame: IntArray, width: Int, height: Int, cornersFrac: DoubleArray, nowMs: Long): DetectionResult {
+    fun detect(frame: IntArray, width: Int, height: Int, nowMs: Long): DetectionResult {
         require(frame.size >= width * height) { "frame buffer smaller than width*height" }
-        require(cornersFrac.size == 8) { "corners need 8 values" }
+        prepare(width, height)
 
-        // 1. Downsample so work width is ~480 px (nearest sampling), masking our overlay to black.
-        dw = if (width > DetectorParams.targetWidth) DetectorParams.targetWidth else width
-        val scale = width.toDouble() / dw
-        dh = max(1, Math.round(height / scale).toInt())
-        ensureBuffers()
-        val rMin = DetectorParams.overlayRMin
-        val bMin = DetectorParams.overlayBMin
-        val gMax = DetectorParams.overlayGMax
+        // 1. Downsample + erase our own overlay drawing (exact and near magenta -> black).
         for (jy in 0 until dh) {
             val sy = min(height - 1, ((jy + 0.5) * height / dh).toInt())
             val srcRow = sy * width
@@ -126,88 +192,162 @@ class Detector {
             for (jx in 0 until dw) {
                 val sx = min(width - 1, ((jx + 0.5) * width / dw).toInt())
                 val p = frame[srcRow + sx]
-                val r = (p ushr 16) and 0xFF
-                val g = (p ushr 8) and 0xFF
-                val b = p and 0xFF
-                work[dstRow + jx] = if (r >= rMin && b >= bMin && g <= gMax) BLACK else p
-            }
-        }
-
-        // Build table <-> frame-fraction homographies (table -> fraction and its inverse).
-        val hTableToFrac = TableGeometry.homography(TableGeometry.tableCorners, cornersFrac)
-        val hFracToTable = TableGeometry.invert(hTableToFrac)
-
-        // 2. Felt colour: median of a small patch at table-space (1000,500).
-        val centerFrac = TableGeometry.apply(hTableToFrac, 1000.0, 500.0)
-        val pcx = (centerFrac.x * dw).toInt().coerceIn(0, dw - 1)
-        val pcy = (centerFrac.y * dh).toInt().coerceIn(0, dh - 1)
-        val patchR = 3
-        val maxSamples = (patchR * 2 + 1) * (patchR * 2 + 1)
-        val rs = IntArray(maxSamples)
-        val gs = IntArray(maxSamples)
-        val bs = IntArray(maxSamples)
-        var sampleCount = 0
-        for (dy in -patchR..patchR) {
-            val yy = (pcy + dy).coerceIn(0, dh - 1)
-            for (dx in -patchR..patchR) {
-                val xx = (pcx + dx).coerceIn(0, dw - 1)
-                val p = work[yy * dw + xx]
-                if (p == BLACK) continue
-                rs[sampleCount] = (p ushr 16) and 0xFF
-                gs[sampleCount] = (p ushr 8) and 0xFF
-                bs[sampleCount] = p and 0xFF
-                sampleCount++
-            }
-        }
-        if (sampleCount == 0) sampleCount = 1
-        val feltR = median(rs, sampleCount)
-        val feltG = median(gs, sampleCount)
-        val feltB = median(bs, sampleCount)
-
-        // Quad corners in work-buffer coordinates.
-        val quad = DoubleArray(8)
-        for (i in 0 until 4) {
-            quad[i * 2] = cornersFrac[i * 2] * dw
-            quad[i * 2 + 1] = cornersFrac[i * 2 + 1] * dh
-        }
-        // Expected ball radius in work pixels from the quad geometry.
-        val qw = 0.5 * (hypot(quad[2] - quad[0], quad[3] - quad[1]) +
-            hypot(quad[4] - quad[6], quad[5] - quad[7]))
-        val qh = 0.5 * (hypot(quad[6] - quad[0], quad[7] - quad[1]) +
-            hypot(quad[4] - quad[2], quad[5] - quad[3]))
-        val pxPerUnit = 0.5 * (qw / TableGeometry.TABLE_W + qh / TableGeometry.TABLE_H)
-        val expectedR = TableGeometry.BALL_R * pxPerUnit
-
-        // 3. Felt mask + inside-quad candidates: state 2 = candidate, 3 = visited, 0/1 = blocked.
-        val tol = DetectorParams.feltTolerance
-        for (iy in 0 until dh) {
-            val cy = iy + 0.5
-            val row = iy * dw
-            for (ix in 0 until dw) {
-                val idx = row + ix
-                if (!TableGeometry.pointInQuad(ix + 0.5, cy, quad)) {
-                    state[idx] = 0
-                    continue
+                var r = (p ushr 16) and 0xFF
+                var g = (p ushr 8) and 0xFF
+                var b = p and 0xFF
+                if (p == DetectorParams.overlayExact ||
+                    (r >= DetectorParams.overlayNearR && g <= DetectorParams.overlayNearG && b >= DetectorParams.overlayNearB)
+                ) {
+                    r = 0; g = 0; b = 0
                 }
-                val p = work[idx]
-                val r = (p ushr 16) and 0xFF
-                val g = (p ushr 8) and 0xFF
-                val b = p and 0xFF
-                val diff = abs(r - feltR) + abs(g - feltG) + abs(b - feltB)
-                state[idx] = if (diff <= tol) 1 else 2
+                val idx = dstRow + jx
+                val mx = max(r, max(g, b))
+                val mn = min(r, min(g, b))
+                val d = mx - mn
+                val overlay = p == DetectorParams.overlayExact ||
+                    (r >= DetectorParams.overlayNearR && g <= DetectorParams.overlayNearG && b >= DetectorParams.overlayNearB)
+                if (overlay) {
+                    r = 0; g = 0; b = 0
+                }
+                work[idx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                erased[idx] = if (overlay) 1 else 0
+                valA[idx] = mx / 255.0f
+                sat[idx] = if (mx == 0) 0.0f else d.toFloat() / mx
+                hue[idx] = if (d == 0) 0.0f else hsvHue(r, g, b)
             }
         }
 
-        // 4. Connected components (4-connected flood fill with explicit stack) + filters.
-        val raws = ArrayList<RawBlob>()
-        val debug = ArrayList<BlobDebug>()
-        val minCirc = DetectorParams.minCircularity
-        val areaMin = DetectorParams.ballAreaScaleMin
-        val areaMax = DetectorParams.ballAreaScaleMax
-        val total = dw * dh
-        for (start in 0 until total) {
-            if (state[start].toInt() != 2) continue
-            state[start] = 3
+        // 2. Felt mask (HSV): green and blue cloth. Overlay-erased pixels get their own
+        //    value 2 so rings/strokes never become ball blobs but keep balls connected.
+        for (i in 0 until dw * dh) {
+            val h = hue[i].toDouble()
+            val s = sat[i].toDouble()
+            val v = valA[i].toDouble()
+            val felt = ((h in DetectorParams.feltHueLow1..DetectorParams.feltHueHigh1) ||
+                (h in DetectorParams.feltHueLow2..DetectorParams.feltHueHigh2)) &&
+                s >= DetectorParams.feltSatMin && s <= DetectorParams.feltSatMax &&
+                v >= DetectorParams.feltValMin && v <= DetectorParams.feltValMax
+            mask[i] = if (erased[i] != 0.toByte()) 2 else if (felt) 1 else 0
+        }
+
+        // 3. Largest felt connected region -> dominant colour -> refine mask -> extreme points -> quad.
+        java.util.Arrays.fill(visited, 0.toByte())
+        var bestArea = 0
+        var bestSumHue = 0.0
+        var bestSumSat = 0.0
+        var bestSumVal = 0.0
+        for (start in 0 until dw * dh) {
+            if (mask[start] != 1.toByte() || visited[start] != 0.toByte()) continue
+            visited[start] = 1
+            var sp = 0
+            stack[sp++] = start
+            var area = 0
+            var sumHue = 0.0
+            var sumSat = 0.0
+            var sumVal = 0.0
+            while (sp > 0) {
+                val idx = stack[--sp]
+                area++
+                sumHue += hue[idx]
+                sumSat += sat[idx]
+                sumVal += valA[idx]
+                val px = idx % dw
+                if (px > 0 && mask[idx - 1] == 1.toByte() && visited[idx - 1] == 0.toByte()) {
+                    visited[idx - 1] = 1; stack[sp++] = idx - 1
+                }
+                if (px < dw - 1 && mask[idx + 1] == 1.toByte() && visited[idx + 1] == 0.toByte()) {
+                    visited[idx + 1] = 1; stack[sp++] = idx + 1
+                }
+                if (idx >= dw && mask[idx - dw] == 1.toByte() && visited[idx - dw] == 0.toByte()) {
+                    visited[idx - dw] = 1; stack[sp++] = idx - dw
+                }
+                if (idx < dw * dh - dw && mask[idx + dw] == 1.toByte() && visited[idx + dw] == 0.toByte()) {
+                    visited[idx + dw] = 1; stack[sp++] = idx + dw
+                }
+            }
+            if (area > bestArea) {
+                bestArea = area
+                bestSumHue = sumHue
+                bestSumSat = sumSat
+                bestSumVal = sumVal
+            }
+        }
+
+        var quadFrac: DoubleArray? = null
+        if (bestArea >= DetectorParams.feltMinAreaFrac * dw * dh) {
+            // Refine: keep only masked pixels near the dominant felt colour so same-hue-range
+            // ball colours (e.g. blue balls on green felt) are not swallowed as cloth.
+            val refHue = bestSumHue / bestArea
+            val refSat = bestSumSat / bestArea
+            val refVal = bestSumVal / bestArea
+            for (i in 0 until dw * dh) {
+                if (mask[i] != 1.toByte()) continue
+                val hOk = abs(hue[i].toDouble() - refHue) <= DetectorParams.feltRefHueTol
+                val sOk = abs(sat[i].toDouble() - refSat) <= DetectorParams.feltRefSatTol
+                val vOk = abs(valA[i].toDouble() - refVal) <= DetectorParams.feltRefValTol
+                if (!hOk || !sOk || !vOk) mask[i] = 0
+            }
+
+            // Extreme points of every felt region after refinement: TL min x+y, BR max x+y,
+            // TR max x-y, BL min x-y. Using all regions keeps corner pockets from splitting
+            // the quad even when a ball or pocket eats into the cloth.
+            var cTlX = Double.MAX_VALUE; var cTlY = Double.MAX_VALUE
+            var cBrX = -Double.MAX_VALUE; var cBrY = -Double.MAX_VALUE
+            var cTrX = -Double.MAX_VALUE; var cTrY = Double.MAX_VALUE
+            var cBlX = Double.MAX_VALUE; var cBlY = -Double.MAX_VALUE
+            for (jy in 0 until dh) {
+                for (jx in 0 until dw) {
+                    if (mask[jy * dw + jx] != 1.toByte()) continue
+                    val s = jx + jy
+                    val df = jx - jy
+                    if (s < cTlX + cTlY) { cTlX = jx.toDouble(); cTlY = jy.toDouble() }
+                    if (s > cBrX + cBrY) { cBrX = jx.toDouble(); cBrY = jy.toDouble() }
+                    if (df > cTrX - cTrY) { cTrX = jx.toDouble(); cTrY = jy.toDouble() }
+                    if (df < cBlX - cBlY) { cBlX = jx.toDouble(); cBlY = jy.toDouble() }
+                }
+            }
+            quadFrac = DoubleArray(8)
+            quadFrac[0] = cTlX / dw; quadFrac[1] = cTlY / dh
+            quadFrac[2] = cTrX / dw; quadFrac[3] = cTrY / dh
+            quadFrac[4] = cBrX / dw; quadFrac[5] = cBrY / dh
+            quadFrac[6] = cBlX / dw; quadFrac[7] = cBlY / dh
+            lastQuad = quadFrac
+            lastQuadMs = nowMs
+        } else if (nowMs - lastQuadMs <= DetectorParams.staleQuadMs) {
+            quadFrac = lastQuad // stale safety: keep the last quad for 3 s
+        }
+        if (quadFrac == null) {
+            return DetectionResult(null, emptyList(), null, lastAimDeg, null, moving, nowMs)
+        }
+
+        // Quad in work pixels + homography table <-> work.
+        val quadPx = DoubleArray(8)
+        for (i in 0 until 4) {
+            quadPx[i * 2] = quadFrac[i * 2] * dw
+            quadPx[i * 2 + 1] = quadFrac[i * 2 + 1] * dh
+        }
+        val hTableToWork = TableGeometry.homography(TableGeometry.tableCorners, quadPx)
+        val hWorkToTable = TableGeometry.invert(hTableToWork)
+        val qh = 0.5 * (hypot(quadPx[6] - quadPx[0], quadPx[7] - quadPx[1]) +
+            hypot(quadPx[2] - quadPx[4], quadPx[3] - quadPx[5]))
+        val expectedR = TableGeometry.BALL_R * (qh / TableGeometry.TABLE_H)
+
+        // 4. Balls: "not felt" inside the quad -> connected components -> circularity + size
+        //    gate. Seeds are plain non-felt pixels (mask 0); overlay pixels (mask 2) are grown
+        //    into but never seed, so overlay strokes keep balls whole without becoming blobs.
+        java.util.Arrays.fill(visited, 0.toByte())
+        val balls = ArrayList<DetectedBall>()
+        val hueBuf = DoubleArray(4096)
+        val satBuf = DoubleArray(4096)
+        for (start in 0 until dw * dh) {
+            if (mask[start] != 0.toByte() || visited[start] != 0.toByte()) continue
+            val px0 = start % dw
+            val py0 = start / dw
+            if (!TableGeometry.pointInQuad(px0 + 0.5, py0 + 0.5, quadPx)) {
+                visited[start] = 1
+                continue
+            }
+            visited[start] = 1
             var sp = 0
             stack[sp++] = start
             var area = 0
@@ -215,293 +355,334 @@ class Detector {
             var sumY = 0.0
             var perimeter = 0
             var sumSat = 0.0
-            var sumBright = 0.0
+            var sumVal = 0.0
             while (sp > 0) {
                 val idx = stack[--sp]
-                val py = idx / dw
-                val px = idx - py * dw
+                if (area < comp.size) comp[area] = idx
                 area++
+                val px = idx % dw
+                val py = idx / dw
                 sumX += px + 0.5
                 sumY += py + 0.5
-                val p = work[idx]
-                val r = (p ushr 16) and 0xFF
-                val g = (p ushr 8) and 0xFF
-                val b = p and 0xFF
-                val hi = max(r, max(g, b))
-                val lo = min(r, min(g, b))
-                sumSat += if (hi == 0) 0.0 else (hi - lo).toDouble() / hi
-                sumBright += hi / 255.0
-
-                // left
+                sumSat += sat[idx]
+                sumVal += valA[idx]
+                // A pixel is boundary when any side faces felt (mask 1), out of bounds, or
+                // outside the quad. In-quad mask 0/2 neighbours are component pixels (pushed
+                // if new), so overlay strokes crossing a ball keep it in one component.
+                var edge = false
                 if (px > 0) {
                     val n = idx - 1
-                    val s = state[n].toInt()
-                    if (s == 2) { state[n] = 3; stack[sp++] = n } else if (s != 3) perimeter++
-                } else perimeter++
-                // right
+                    if (mask[n] == 1.toByte() || !TableGeometry.pointInQuad(px - 1 + 0.5, py + 0.5, quadPx)) {
+                        edge = true
+                    } else if (visited[n] == 0.toByte()) {
+                        visited[n] = 1; stack[sp++] = n
+                    }
+                } else edge = true
                 if (px < dw - 1) {
                     val n = idx + 1
-                    val s = state[n].toInt()
-                    if (s == 2) { state[n] = 3; stack[sp++] = n } else if (s != 3) perimeter++
-                } else perimeter++
-                // up
+                    if (mask[n] == 1.toByte() || !TableGeometry.pointInQuad(px + 1 + 0.5, py + 0.5, quadPx)) {
+                        edge = true
+                    } else if (visited[n] == 0.toByte()) {
+                        visited[n] = 1; stack[sp++] = n
+                    }
+                } else edge = true
                 if (py > 0) {
                     val n = idx - dw
-                    val s = state[n].toInt()
-                    if (s == 2) { state[n] = 3; stack[sp++] = n } else if (s != 3) perimeter++
-                } else perimeter++
-                // down
+                    if (mask[n] == 1.toByte() || !TableGeometry.pointInQuad(px + 0.5, py - 1 + 0.5, quadPx)) {
+                        edge = true
+                    } else if (visited[n] == 0.toByte()) {
+                        visited[n] = 1; stack[sp++] = n
+                    }
+                } else edge = true
                 if (py < dh - 1) {
                     val n = idx + dw
-                    val s = state[n].toInt()
-                    if (s == 2) { state[n] = 3; stack[sp++] = n } else if (s != 3) perimeter++
-                } else perimeter++
+                    if (mask[n] == 1.toByte() || !TableGeometry.pointInQuad(px + 0.5, py + 1 + 0.5, quadPx)) {
+                        edge = true
+                    } else if (visited[n] == 0.toByte()) {
+                        visited[n] = 1; stack[sp++] = n
+                    }
+                } else edge = true
+                if (edge) perimeter++
             }
-            if (area < 3 || perimeter <= 0) continue
-            val radiusWork = sqrt(area / PI)
-            // A 4-connected raster boundary is a Manhattan staircase: on a smooth digitised
-            // circle its exposed-edge count overestimates the true perimeter by about 4/pi.
-            // Correcting by pi/4 keeps the circularity formula meaningful for balls that are
-            // only ~5 px in radius in the 480 px work buffer.
-            val perimeterCorrected = perimeter * (PI / 4.0)
-            val circularity = 4.0 * PI * area / (perimeterCorrected * perimeterCorrected)
+            if (area < 6 || perimeter <= 0) continue
             val cx = sumX / area
             val cy = sumY / area
-            val fracX = cx / dw
-            val fracY = cy / dh
-            val tablePt = TableGeometry.apply(hFracToTable, fracX, fracY)
-            val pocketDist = TableGeometry.pockets.minOf { hypot(tablePt.x - it.x, tablePt.y - it.y) }
-            val kept = circularity >= minCirc &&
-                radiusWork >= areaMin * expectedR &&
-                radiusWork <= areaMax * expectedR &&
-                pocketDist >= TableGeometry.POCKET_R * DetectorParams.pocketExclusionScale
-            debug.add(BlobDebug(fracX, fracY, radiusWork / dw, kept))
-            if (kept) {
-                raws.add(
-                    RawBlob(
-                        x = tablePt.x,
-                        y = tablePt.y,
-                        radius = radiusWork / pxPerUnit,
-                        saturation = sumSat / area,
-                        brightness = sumBright / area
-                    )
-                )
-            }
-        }
+            val rWork = sqrt(area / PI)
+            val circ = 4.0 * PI * area / (perimeter.toDouble() * perimeter)
+            if (circ < DetectorParams.minCircularity) continue
+            if (rWork < DetectorParams.ballScaleMin * expectedR || rWork > DetectorParams.ballScaleMax * expectedR) continue
 
-        // 5. Cue ball = lowest mean saturation, tie-break (within tolerance) highest brightness.
-        var cueIndex = -1
-        if (raws.isNotEmpty()) {
-            cueIndex = 0
-            for (i in 1 until raws.size) {
-                val cur = raws[i]
-                val best = raws[cueIndex]
-                if (cur.saturation < best.saturation - 0.10) {
-                    cueIndex = i
-                } else if (abs(cur.saturation - best.saturation) <= 0.10 && cur.brightness > best.brightness) {
-                    cueIndex = i
+            // Median hue inside the 0.6r disc; stripe check on the 0.7r..0.95r ring.
+            var nh = 0
+            var nr = 0
+            var rs = 0.0
+            for (k in 0 until area) {
+                val idx = comp[k]
+                val px = idx % dw
+                val py = idx / dw
+                val d = hypot(px + 0.5 - cx, py + 0.5 - cy)
+                if (d <= 0.6 * rWork && nh < hueBuf.size) hueBuf[nh++] = hue[idx].toDouble()
+                if (d in 0.7 * rWork..0.95 * rWork) {
+                    if (nr < satBuf.size) {
+                        satBuf[nr] = sat[idx].toDouble()
+                        nr++
+                    }
+                    rs += sat[idx]
                 }
             }
+            val medHue = if (nh > 0) medianSorted(hueBuf, nh) else 0.0
+            val ringMeanSat = if (nr > 0) rs / nr else 1.0
+            val meanSat = sumSat / area
+            val meanVal = sumVal / area
+            val striped = ringMeanSat < DetectorParams.stripeRingSatMax && meanSat > DetectorParams.stripeBodySatMin
+
+            // Centroid is in work-pixel coords (0..dw, 0..dh) — exactly what hWorkToTable expects.
+            val t = TableGeometry.apply(hWorkToTable, cx, cy)
+            // Reject pocket-shaped blobs sitting on a computed pocket centre.
+            val nearPocket = TableGeometry.pockets.any {
+                hypot(t.x - it.x, t.y - it.y) <= DetectorParams.pocketRejectionR * TableGeometry.POCKET_R
+            }
+            if (nearPocket) continue
+            balls.add(
+                DetectedBall(
+                    x = t.x,
+                    y = t.y,
+                    radius = rWork / (qh / TableGeometry.TABLE_H),
+                    label = "?",
+                    isCue = false,
+                    striped = striped,
+                    hueDeg = medHue,
+                    meanSat = meanSat,
+                    meanVal = meanVal
+                )
+            )
+        }
+        if (balls.isEmpty()) {
+            return DetectionResult(
+                quadFrac, emptyList(), null,
+                estimateAim(null, hTableToWork, hWorkToTable),
+                null, updateMoving(emptyList(), nowMs), nowMs
+            )
         }
 
-        // 6. Temporal 3-frame median smoothing keyed by proximity (40 table units).
-        val smoothed = smooth(raws)
+        // 5. Cue ball = lowest mean saturation; within tie tolerance the brighter ball wins.
+        var best = 0
+        for (i in balls.indices) {
+            val a = balls[i]
+            val b = balls[best]
+            if (a.meanSat < b.meanSat - DetectorParams.cueSatTie) best = i
+            else if (abs(a.meanSat - b.meanSat) <= DetectorParams.cueSatTie && a.meanVal > b.meanVal) best = i
+        }
+        val labelled = balls.mapIndexed { i, b ->
+            if (i == best) b.copy(label = "cue", isCue = true)
+            else b.copy(label = classifyLabel(b.hueDeg, b.striped, b.meanVal, b.meanSat))
+        }
+        val cue = labelled[best]
 
-        val balls = ArrayList<DetectedBall>(smoothed.size)
-        for (i in smoothed.indices) balls.add(smoothed[i])
-        var cue: DetectedBall? = null
-        if (cueIndex >= 0 && cueIndex < smoothed.size) cue = smoothed[cueIndex]
-        val aimDeg = estimateAim(cue, hTableToFrac, feltR, feltG, feltB, nowMs)
-        return DetectionResult(balls, cue, debug, dw, dh, aimDeg)
+        // 6. Aim from the cue ball (stick or white guide line).
+        val aimDeg = estimateAim(cue, hTableToWork, hWorkToTable)
+
+        // 7. Power bar on a table edge (right first, then left).
+        val power = readPowerBar(quadPx)
+
+        // 8. Movement gate: no predictions while balls move; resume 0.5 s after stillness.
+        val still = updateMoving(labelled.map { Pt(it.x, it.y) }, nowMs)
+        return DetectionResult(quadFrac, labelled, cue, aimDeg, power, still, nowMs)
+    }
+
+    private fun medianSorted(buf: DoubleArray, n: Int): Double {
+        val arr = buf.copyOf(n)
+        arr.sort()
+        return if (n % 2 == 1) arr[n / 2] else 0.5 * (arr[n / 2 - 1] + arr[n / 2])
+    }
+
+    private fun hsvHue(r: Int, g: Int, b: Int): Float {
+        val mx = max(r, max(g, b))
+        val mn = min(r, min(g, b))
+        val d = (mx - mn).toFloat()
+        if (d == 0f) return 0f
+        val h = when (mx) {
+            r -> 60.0f * (((g - b).toFloat() / d) % 6.0f)
+            g -> 60.0f * (((b - r).toFloat() / d) + 2.0f)
+            else -> 60.0f * (((r - g).toFloat() / d) + 4.0f)
+        }
+        return if (h < 0) h + 360.0f else h
+    }
+
+    /** Solids 1-8 by hue; stripes 9-15 = same colour with a white ring; "?" when unsure. */
+    private fun classifyLabel(hue: Double, striped: Boolean, value: Double, sat: Double): String {
+        if (value < 0.22) return if (striped) "?" else "8"
+        if (sat < 0.18 && value > 0.55) return "white"
+        val base = when {
+            hue < 20.0 || hue >= 340.0 -> if (value < 0.5) 7 else 3
+            hue < 35.0 -> 5
+            hue < 70.0 -> 1
+            hue < 165.0 -> 6
+            hue < 260.0 -> 2
+            else -> 4
+        }
+        return if (striped) (base + 8).toString() else base.toString()
     }
 
     /**
-     * Estimates the shot direction from the game's aim UI line passing through the cue ball.
-     * Rays are cast in table space and scored by white/grey non-felt pixels in the downsampled
-     * frame; the best direction is smoothed as a circular mean over the last 5 frames. If no
-     * line is visible it falls back to the last known line, or the cue->table-centre direction.
+     * Longest thin bright straight segment touching the cue ball: rays every [aimStepDeg]
+     * degrees, each marched outward counting the longest run of bright low-saturation pixels.
+     * The winning ray direction is reported in table space and smoothed over recent frames.
      */
-    private fun estimateAim(
-        cue: DetectedBall?,
-        hTableToFrac: DoubleArray,
-        feltR: Int,
-        feltG: Int,
-        feltB: Int,
-        nowMs: Long
-    ): Double {
+    private fun estimateAim(cue: DetectedBall?, hTableToWork: DoubleArray, hWorkToTable: DoubleArray): Double {
         if (cue == null) return lastAimDeg
-        var bestScore = 0.0
-        var bestRad = 0.0
-        val prevRad = if (aimHistory.isNotEmpty()) circularMean(aimHistory) else atan2(500.0 - cue.y, 1000.0 - cue.x)
+        // Work-px scale from the homography: distance between (0,0) and (100,0) in table space.
+        val o = TableGeometry.apply(hTableToWork, 0.0, 0.0)
+        val u = TableGeometry.apply(hTableToWork, 100.0, 0.0)
+        val pxPerUnit = hypot(u.x - o.x, u.y - o.y) / 100.0
+        if (pxPerUnit <= 1e-9) return lastAimDeg
+        val c0 = TableGeometry.apply(hTableToWork, cue.x, cue.y)
+        var bestRun = 0
+        var bestRad = Double.NaN
+        val maxDist = DetectorParams.aimMaxDist * pxPerUnit
         var deg = 0
         while (deg < 360) {
             val rad = Math.toRadians(deg.toDouble())
             val dx = cos(rad)
             val dy = sin(rad)
-            var hits = 0
-            var samples = 0
-            var dist = 60.0
-            while (dist <= 260.0) {
-                val tx = cue.x + dx * dist
-                val ty = cue.y + dy * dist
-                if (tx < 0.0 || tx > TableGeometry.TABLE_W || ty < 0.0 || ty > TableGeometry.TABLE_H) break
-                val frac = TableGeometry.apply(hTableToFrac, tx, ty)
-                val wx = (frac.x * dw).toInt()
-                val wy = (frac.y * dh).toInt()
-                samples++
-                if (isAimLinePixel(wx, wy)) hits++
-                dist += 8.0
+            var run = 0
+            var best = 0
+            var dist = TableGeometry.BALL_R * pxPerUnit
+            while (dist <= maxDist) {
+                val wx = (c0.x + dx * dist).toInt()
+                val wy = (c0.y + dy * dist).toInt()
+                if (wx !in 0 until dw || wy !in 0 until dh) break
+                val i = wy * dw + wx
+                if (valA[i] >= DetectorParams.aimBrightVal && sat[i] <= DetectorParams.aimThinSat) {
+                    run++
+                    if (run > best) best = run
+                } else run = 0
+                dist += 2.0
             }
-            if (samples >= 8) {
-                val score = hits.toDouble() / samples
-                if (score > bestScore + 1e-9) {
-                    bestScore = score
-                    bestRad = rad
-                } else if (abs(score - bestScore) <= 1e-9 && score > 0.0) {
-                    // Symmetric tie: prefer the direction closer to the previous aim.
-                    if (angularDiff(rad, prevRad) < angularDiff(bestRad, prevRad)) bestRad = rad
-                }
+            if (best > bestRun) {
+                bestRun = best
+                bestRad = rad
             }
-            deg += 2
+            deg += DetectorParams.aimStepDeg
         }
-        if (bestScore >= 0.30) {
-            aimHistory.addLast(bestRad)
+        if (bestRun >= DetectorParams.aimMinRun && !bestRad.isNaN()) {
+            val p0 = TableGeometry.apply(hWorkToTable, c0.x, c0.y)
+            val p1 = TableGeometry.apply(
+                hWorkToTable,
+                c0.x + cos(bestRad) * 100.0,
+                c0.y + sin(bestRad) * 100.0
+            )
+            val tRad = atan2(p1.y - p0.y, p1.x - p0.x)
+            aimHistory.addLast(tRad)
             while (aimHistory.size > 5) aimHistory.removeFirst()
-            lastAimDeg = Math.toDegrees(circularMean(aimHistory))
         } else if (aimHistory.isEmpty()) {
-            lastAimDeg = Math.toDegrees(prevRad)
-        } else {
-            lastAimDeg = Math.toDegrees(circularMean(aimHistory))
+            // No stick/line seen yet: default to aiming at the table centre.
+            aimHistory.addLast(atan2(500.0 - cue.y, 1000.0 - cue.x))
         }
-        // Normalise to 0..360 for logging.
-        lastAimDeg = ((lastAimDeg % 360.0) + 360.0) % 360.0
-        return lastAimDeg
-    }
-
-    private fun isAimLinePixel(wx: Int, wy: Int): Boolean {
-        for (oy in -1..1) {
-            val y = wy + oy
-            if (y < 0 || y >= dh) continue
-            for (ox in -1..1) {
-                val x = wx + ox
-                if (x < 0 || x >= dw) continue
-                val p = work[y * dw + x]
-                if (p == BLACK) continue // masked own overlay
-                val r = (p ushr 16) and 0xFF
-                val g = (p ushr 8) and 0xFF
-                val b = p and 0xFF
-                val hi = max(r, max(g, b))
-                if (hi < 120) continue
-                val lo = min(r, min(g, b))
-                val sat = (hi - lo).toDouble() / hi
-                if (sat < 0.35) return true
-            }
-        }
-        return false
-    }
-
-    private fun circularMean(values: ArrayDeque<Double>): Double {
         var sx = 0.0
         var sy = 0.0
-        for (a in values) {
+        for (a in aimHistory) {
             sx += cos(a)
             sy += sin(a)
         }
-        return atan2(sy, sx)
+        lastAimDeg = ((Math.toDegrees(atan2(sy, sx)) % 360.0) + 360.0) % 360.0
+        return lastAimDeg
     }
 
-    private fun angularDiff(a: Double, b: Double): Double {
-        var d = a - b
-        while (d > PI) d -= 2 * PI
-        while (d < -PI) d += 2 * PI
-        return abs(d)
-    }
-
-    private fun smooth(raws: List<RawBlob>): List<DetectedBall> {
-        val out = ArrayList<DetectedBall>(raws.size)
-        val existingCount = tracks.size
-        val used = BooleanArray(existingCount)
-        val matched = ArrayList<Track>(raws.size)
-        val window = DetectorParams.temporalWindow
-        val matchDist = DetectorParams.temporalMatchDist
-        for (raw in raws) {
-            var bestIdx = -1
-            var bestDist = matchDist
-            for (ti in 0 until existingCount) {
-                if (used[ti]) continue
-                val tr = tracks[ti]
-                val d = hypot(tr.lastX - raw.x, tr.lastY - raw.y)
-                if (d <= bestDist) {
-                    bestDist = d
-                    bestIdx = ti
+    /**
+     * Reads the vertical power bar just outside the table's right (then left) edge.
+     * Fill fraction = filled rows / bar rows. Null when no bar-like column is found.
+     */
+    private fun readPowerBar(quadPx: DoubleArray): Double? {
+        val qw = 0.5 * (hypot(quadPx[2] - quadPx[0], quadPx[3] - quadPx[1]) +
+            hypot(quadPx[6] - quadPx[4], quadPx[7] - quadPx[5]))
+        val band = max(4, (0.02 * qw).toInt())
+        val yTop = (0.5 * (quadPx[1] + quadPx[3])).toInt()
+        val yBot = (0.5 * (quadPx[5] + quadPx[7])).toInt()
+        val rightX = (0.5 * (quadPx[2] + quadPx[4])).toInt()
+        val leftX = (0.5 * (quadPx[0] + quadPx[6])).toInt()
+        var best: Double? = null
+        var bestSpan = 0
+        for (side in listOf(rightX + band / 2, leftX - band / 2)) {
+            var filledRows = 0
+            var totalRows = 0
+            var span = 0
+            var run = 0
+            for (y in yTop..yBot) {
+                if (y !in 0 until dh) continue
+                var any = false
+                var filled = false
+                val x0 = side - band / 2
+                val x1 = side + band / 2
+                for (x in x0 until x1) {
+                    if (x !in 0 until dw) continue
+                    val i = y * dw + x
+                    if (mask[i] == 1.toByte()) continue // felt pixel: not part of the bar
+                    any = true
+                    if (valA[i] >= DetectorParams.barFilledVal || sat[i] >= DetectorParams.barFilledSat) filled = true
+                }
+                if (any) {
+                    totalRows++
+                    run++
+                    if (run > span) span = run
+                    if (filled) filledRows++
+                } else run = 0
+            }
+            if (span >= DetectorParams.barMinSpanFrac * (yBot - yTop) && totalRows > 0 && filledRows >= 3) {
+                val frac = (filledRows.toDouble() / totalRows).coerceIn(0.0, 1.0)
+                if (span > bestSpan) {
+                    bestSpan = span
+                    best = frac
                 }
             }
-            val track: Track
-            if (bestIdx >= 0) {
-                used[bestIdx] = true
-                track = tracks[bestIdx]
-                track.xs.addLast(raw.x)
-                track.ys.addLast(raw.y)
-                while (track.xs.size > window) track.xs.removeFirst()
-                while (track.ys.size > window) track.ys.removeFirst()
-                track.lastX = raw.x
-                track.lastY = raw.y
-                track.missed = 0
-            } else {
-                val xs = ArrayDeque<Double>()
-                val ys = ArrayDeque<Double>()
-                xs.addLast(raw.x)
-                ys.addLast(raw.y)
-                track = Track(xs, ys, raw.x, raw.y, 0)
-                tracks.add(track)
-            }
-            matched.add(track)
-            out.add(DetectedBall(medianDeque(track.xs), medianDeque(track.ys), raw.radius))
         }
-        // Age out tracks not seen in this frame.
-        val it = tracks.iterator()
-        while (it.hasNext()) {
-            val tr = it.next()
-            var seen = false
-            for (m in matched) {
-                if (m === tr) {
-                    seen = true
+        return best
+    }
+
+    /** True while any ball moved since the last frame; false 0.5 s after everything is still. */
+    private fun updateMoving(current: List<Pt>, nowMs: Long): Boolean {
+        var moved = false
+        if (lastBalls.isNotEmpty()) {
+            for (p in current) {
+                var near = false
+                for (q in lastBalls) {
+                    if (hypot(p.x - q.x, p.y - q.y) <= DetectorParams.movingDist) {
+                        near = true
+                        break
+                    }
+                }
+                if (!near) {
+                    moved = true
                     break
                 }
             }
-            if (!seen) {
-                tr.missed++
-                if (tr.missed >= 2) it.remove()
-            }
         }
-        return out
+        if (moved) {
+            moving = true
+            stillSinceMs = nowMs
+        } else if (moving) {
+            if (stillSinceMs == 0L) stillSinceMs = nowMs
+            if (nowMs - stillSinceMs >= DetectorParams.stillMs) moving = false
+        }
+        lastBalls = current
+        return moving
     }
 
-    private fun medianDeque(d: ArrayDeque<Double>): Double {
-        val n = d.size
-        if (n == 0) return 0.0
-        val arr = DoubleArray(n)
-        var i = 0
-        for (v in d) arr[i++] = v
-        arr.sort()
-        return if (n % 2 == 1) arr[n / 2] else 0.5 * (arr[n / 2 - 1] + arr[n / 2])
-    }
-
-    private fun median(values: IntArray, count: Int): Int {
-        values.sort(0, count)
-        return values[count / 2]
-    }
-
-    private fun ensureBuffers() {
+    private fun prepare(width: Int, height: Int) {
+        dw = if (width > DetectorParams.targetWidth) DetectorParams.targetWidth else width
+        val scale = width.toDouble() / dw
+        dh = max(1, Math.round(height / scale).toInt())
         val size = dw * dh
         if (work.size != size) {
             work = IntArray(size)
-            state = ByteArray(size)
+            mask = ByteArray(size)
+            erased = ByteArray(size)
+            visited = ByteArray(size)
             stack = IntArray(size)
+            comp = IntArray(size)
+            hue = FloatArray(size)
+            sat = FloatArray(size)
+            valA = FloatArray(size)
         }
-    }
-
-    companion object {
-        private const val BLACK = 0xFF000000.toInt()
     }
 }

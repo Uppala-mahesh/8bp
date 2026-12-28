@@ -29,11 +29,12 @@ import android.util.Log
 import android.view.Display
 import android.view.Gravity
 import android.view.WindowManager
-import com.uppala.eightbp.CalibStore
 import com.uppala.eightbp.MainActivity
 import com.uppala.eightbp.detection.DetectedBall
 import com.uppala.eightbp.detection.DetectionResult
 import com.uppala.eightbp.detection.Detector
+import com.uppala.eightbp.geometry.TableGeometry
+import com.uppala.eightbp.overlay.MenuOverlay
 import com.uppala.eightbp.overlay.OverlayBall
 import com.uppala.eightbp.overlay.OverlaySnapshot
 import com.uppala.eightbp.overlay.OverlayState
@@ -64,6 +65,7 @@ class CaptureService : Service() {
     private var imageReader: ImageReader? = null
     private var overlayView: OverlayView? = null
     private var overlayParams: WindowManager.LayoutParams? = null
+    private var menu: MenuOverlay? = null
 
     private val detector = Detector()
     @Volatile private var running = false
@@ -254,6 +256,8 @@ class CaptureService : Service() {
         )
 
         addOverlay(w, h)
+        // Floating 8BP icon: drag to move, tap for the lines/hacks menu panel.
+        menu = MenuOverlay(this).also { it.show() }
         running = true
         createReaderAndDisplay(projection, w, h, dpi)
         Log.i(TAG, "projection ready ${w}x${h} dpi=$dpi")
@@ -436,9 +440,12 @@ class CaptureService : Service() {
     }
 
     private fun processDetection(frame: Frame, now: Long) {
-        val corners = CalibStore.load(this, frame.width, frame.height)
-        if (corners == null) {
-            // No table quad yet: keep the dot + counter snapshot alive.
+        val result = detector.detect(frame.pixels, frame.width, frame.height, now)
+        processedFrames++
+        latestDetection = result
+        val quad = result.quad
+        if (quad == null) {
+            // No table and none seen in the last 3 s: dot + counter only.
             OverlayState.snapshot = OverlaySnapshot(
                 frameWidth = frame.width,
                 frameHeight = frame.height,
@@ -447,7 +454,7 @@ class CaptureService : Service() {
                 cue = null,
                 detectionTimestampMs = 0L,
                 prediction = null,
-                aimAngleDeg = 0.0,
+                aimAngleDeg = result.aimAngleDeg,
                 timestampMs = now
             )
             if (processedFrames == 0L) {
@@ -456,27 +463,21 @@ class CaptureService : Service() {
             }
             return
         }
-        val result = detector.detect(frame.pixels, frame.width, frame.height, corners, now)
-        processedFrames++
-        latestDetection = result
 
         val cue = result.cue
-        val cueIndex = if (cue == null) {
-            -1
-        } else {
-            val byIdentity = result.balls.indexOfFirst { it === cue }
-            if (byIdentity >= 0) byIdentity else result.balls.indexOfFirst { it == cue }
-        }
+        val cueIndex = if (cue == null) -1 else result.balls.indexOfFirst { it === cue }
         val settings = getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE)
-        val power = settings.getFloat(PREF_POWER, 0.65f).toDouble()
         val sideSpin = settings.getFloat(PREF_SIDE_SPIN, 0.0f).toDouble()
         val topSpin = settings.getFloat(PREF_TOP_SPIN, 0.0f).toDouble()
-        val sweepLines = if (cueIndex >= 0) {
+        val powerExact = result.power != null
+        val power = result.power ?: settings.getFloat(PREF_POWER, 0.65f).toDouble()
+        val sweepLines = if (cueIndex >= 0 && !result.moving) {
             sweepCached(result.balls, cueIndex, result.aimAngleDeg, sideSpin, topSpin)
         } else {
             emptyList()
         }
-        val prediction: Prediction? = if (cueIndex >= 0) {
+        // No prediction while the balls are moving; resume 0.5 s after stillness.
+        val prediction: Prediction? = if (cueIndex >= 0 && !result.moving) {
             Predictor.predict(
                 result.balls,
                 cueIndex,
@@ -484,19 +485,20 @@ class CaptureService : Service() {
                 power,
                 sideSpin = sideSpin,
                 topSpin = topSpin,
-                sweep = sweepLines
+                sweep = sweepLines,
+                powerExact = powerExact
             )
         } else {
             null
         }
         val overlayBalls = result.balls.map { b ->
-            OverlayBall(b.x, b.y, cue != null && (b === cue || b == cue))
+            OverlayBall(b.x, b.y, b.isCue, b.label)
         }
-        val overlayCue = cue?.let { OverlayBall(it.x, it.y, true) }
+        val overlayCue = cue?.let { OverlayBall(it.x, it.y, true, it.label) }
         OverlayState.snapshot = OverlaySnapshot(
             frameWidth = frame.width,
             frameHeight = frame.height,
-            corners = corners.copyOf(),
+            corners = quad.copyOf(),
             balls = overlayBalls,
             cue = overlayCue,
             detectionTimestampMs = now,
@@ -512,8 +514,13 @@ class CaptureService : Service() {
             } else {
                 "none"
             }
-            Log.i(TAG, "balls=${result.balls.size} cue=$cueText")
-            Log.i(TAG, "aim=${String.format(Locale.US, "%.1f", result.aimAngleDeg)}")
+            Log.i(
+                TAG,
+                "balls=${result.balls.size} cue=$cueText aim=" +
+                    String.format(Locale.US, "%.1f", result.aimAngleDeg) +
+                    " power=" + (result.power?.let { String.format(Locale.US, "%.2f", it) } ?: "sweep") +
+                    " moving=${result.moving}"
+            )
         }
         if (processedFrames % 30L == 0L) {
             writeDebugBitmap(frame, result)
@@ -612,18 +619,30 @@ class CaptureService : Service() {
                 strokeWidth = 2f * density
                 isAntiAlias = true
             }
-            val rejectedPaint = Paint().apply {
-                color = Color.RED
-                style = Paint.Style.STROKE
-                strokeWidth = 1f * density
+            val textPaint = Paint().apply {
+                color = Color.GREEN
+                textSize = 12f * density
                 isAntiAlias = true
             }
-            for (blob in result.debug) {
-                val cx = (blob.xFrac * frame.width).toFloat()
-                val cy = (blob.yFrac * frame.height).toFloat()
-                val r = (blob.radiusFrac * frame.width).toFloat()
-                if (r < 1f) continue
-                canvas.drawCircle(cx, cy, r, if (blob.kept) keptPaint else rejectedPaint)
+            // Expected ball radius in full-frame pixels from the quad height.
+            val q = result.quad
+            var ringPx = 8f * density
+            if (q != null && q.size == 8) {
+                val qwPx = 0.5 * (
+                    hypot((q[2] - q[0]) * frame.width, (q[3] - q[1]) * frame.height) +
+                        hypot((q[6] - q[4]) * frame.width, (q[7] - q[5]) * frame.height)
+                    )
+                val qhPx = 0.5 * (
+                    hypot((q[6] - q[0]) * frame.width, (q[7] - q[1]) * frame.height) +
+                        hypot((q[2] - q[4]) * frame.width, (q[3] - q[5]) * frame.height)
+                    )
+                ringPx = (22.5 * (qhPx / 1000.0)).toFloat()
+            }
+            for (ball in result.balls) {
+                val cx = (ball.x / TableGeometry.TABLE_W * frame.width).toFloat()
+                val cy = (ball.y / TableGeometry.TABLE_H * frame.height).toFloat()
+                canvas.drawCircle(cx, cy, ringPx, keptPaint)
+                canvas.drawText(ball.label, cx + ringPx + 2f, cy - ringPx, textPaint)
             }
             val out = File(filesDir, "detect_debug.png")
             FileOutputStream(out).use { stream ->
@@ -714,6 +733,12 @@ class CaptureService : Service() {
         }
         overlayView = null
         overlayParams = null
+        try {
+            menu?.hide()
+        } catch (t: Throwable) {
+            Log.w(TAG, "menu hide failed: ${t.message}")
+        }
+        menu = null
         captureThread?.quitSafely()
         captureThread = null
         captureHandler = null

@@ -19,8 +19,11 @@ data class FinalMarker(val id: Int, val x: Double, val y: Double, val alive: Boo
 
 data class ChainContact(val order: Int, val a: Int, val b: Int, val x: Double, val y: Double)
 
-/** Unit direction for one power-sweep tick; overlay picks a length that grows with power. */
-data class SweepLine(val power: Double, val dirX: Double, val dirY: Double)
+/**
+ * Unit direction for one power-sweep tick; overlay picks a length that grows with power.
+ * [pots] is true when the simulated shot pockets at least one object ball at this power.
+ */
+data class SweepLine(val power: Double, val dirX: Double, val dirY: Double, val pots: Boolean = false)
 
 data class Prediction(
     val cueId: Int,
@@ -34,6 +37,9 @@ data class Prediction(
     val sweepOrigin: Pt,
     val sweep: List<SweepLine>,
     val power: Double,
+    val powerExact: Boolean,
+    val potLabel: String,
+    val totalDistanceL: Double,
     val aimAngleDeg: Double
 )
 
@@ -49,7 +55,8 @@ object Predictor {
         params: Params = Params.DEFAULT,
         sideSpin: Double = 0.0,
         topSpin: Double = 0.0,
-        sweep: List<SweepLine> = emptyList()
+        sweep: List<SweepLine> = emptyList(),
+        powerExact: Boolean = true
     ): Prediction? {
         if (cueIndex !in balls.indices) return null
         val ids = IntArray(balls.size)
@@ -70,15 +77,17 @@ object Predictor {
             params,
             cueId = 0
         )
-        return buildPrediction(sim, ids, clampedPower, aimAngleDeg, sweep)
+        return buildPrediction(sim, ids, balls, clampedPower, aimAngleDeg, sweep, powerExact)
     }
 
     private fun buildPrediction(
         sim: SimResult,
         ids: IntArray,
+        balls: List<DetectedBall>,
         power: Double,
         aimAngleDeg: Double,
-        sweep: List<SweepLine>
+        sweep: List<SweepLine>,
+        powerExact: Boolean
     ): Prediction? {
         val cueTraj = sim.paths.firstOrNull { it.ballId == 0 } ?: return null
         val firstCueEvent = sim.events.firstOrNull { it.a == 0 || it.b == 0 }
@@ -113,6 +122,22 @@ object Predictor {
             }
         }
         val origin = ghost ?: cuePath.firstOrNull() ?: return null
+
+        // Total cue-path travel in table lengths (1.0 L = 1000 table units).
+        var dist = 0.0
+        for (i in 1 until cuePath.size) {
+            dist += hypot(cuePath[i].x - cuePath[i - 1].x, cuePath[i].y - cuePath[i - 1].y)
+        }
+        // First non-cue ball that ends up pocketed decides the "pot=" label.
+        var potLabel = "none"
+        for (fb in finalBalls) {
+            if (fb.alive || fb.isCue) continue
+            val idx = ids.indexOf(fb.id)
+            if (idx >= 0) {
+                potLabel = balls[idx].label
+                break
+            }
+        }
         return Prediction(
             cueId = 0,
             ghost = ghost,
@@ -125,6 +150,9 @@ object Predictor {
             sweepOrigin = origin,
             sweep = sweep,
             power = power,
+            powerExact = powerExact,
+            potLabel = potLabel,
+            totalDistanceL = dist / TableGeometry.TABLE_H,
             aimAngleDeg = aimAngleDeg
         )
     }
@@ -176,7 +204,8 @@ object Predictor {
                     }
                 }
             }
-            out.add(SweepLine(power, dirX, dirY))
+            val pots = sim.finalBalls.any { !it.alive && it.id != 0 }
+            out.add(SweepLine(power, dirX, dirY, pots))
         }
         return out
     }

@@ -12,7 +12,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import com.uppala.eightbp.capture.CaptureService
 import com.uppala.eightbp.overlay.OverlayState
-import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -123,18 +122,7 @@ class SettingsActivity : AppCompatActivity() {
         root.addView(sideLabel)
         root.addView(sideBar)
 
-        root.addView(sectionHeader("Calibration and diagnostics"))
-        val recalibrate = Button(this).apply {
-            text = "Recalibrate"
-            setOnClickListener {
-                if (!File(filesDir, "calib.png").exists()) {
-                    toast("No calib.png yet — use 'Save frame' on the main screen first")
-                } else {
-                    startActivity(Intent(this@SettingsActivity, CalibrationActivity::class.java))
-                }
-            }
-        }
-        root.addView(recalibrate)
+        root.addView(sectionHeader("Diagnostics"))
         val saveDebug = Button(this).apply {
             text = "Save debug frame"
             setOnClickListener {

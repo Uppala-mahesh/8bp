@@ -19,14 +19,16 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.uppala.eightbp.capture.CaptureService
 import com.uppala.eightbp.overlay.OverlayState
-import java.io.File
 
 /**
  * Launcher. One tap on Start drives the whole flow by itself:
  * overlay permission (settings page, auto-continued in onResume) ->
- * notification permission (API 33+, inline) -> MediaProjection consent ->
- * CaptureService. Every branch logs under tag 8BP and every callback catches
- * Throwable so a crash prints instead of vanishing.
+ * notification permission (API 33+, inline) -> MediaProjection "start screen share"
+ * consent -> CaptureService -> 8 Ball Pool launches automatically, where the assistant
+ * detects the table, balls, aim and power with zero further input and draws predictions.
+ * A small floating 8BP icon (drag to move, tap for the lines/hacks menu) stays over the
+ * game. Every branch logs under tag 8BP and every callback catches Throwable so a crash
+ * prints instead of vanishing.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -47,7 +49,8 @@ class MainActivity : AppCompatActivity() {
                 ContextCompat.startForegroundService(this, intent)
                 Log.i(TAG, "service started")
                 statusText.text = "Capture service starting"
-                toast("Capture starting — open 8 Ball Pool")
+                toast("Capture starting — opening 8 Ball Pool")
+                launchGame()
             } else {
                 Log.i(TAG, "consent denied code=${result.resultCode}")
                 toast("Screen capture permission denied")
@@ -117,19 +120,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        val calibrate = Button(this).apply {
-            text = "Calibrate"
-            setOnClickListener {
-                try {
-                    if (!File(filesDir, "calib.png").exists()) {
-                        toast("Use 'Save frame' first to capture calib.png")
-                    }
-                    startActivity(Intent(this@MainActivity, CalibrationActivity::class.java))
-                } catch (t: Throwable) {
-                    Log.e(TAG, "calibrate failed", t)
-                }
-            }
-        }
         val settings = Button(this).apply {
             text = "Settings"
             setOnClickListener {
@@ -146,7 +136,6 @@ class MainActivity : AppCompatActivity() {
         layout.addView(start)
         layout.addView(stop)
         layout.addView(saveFrame)
-        layout.addView(calibrate)
         layout.addView(settings)
         setContentView(layout)
     }
@@ -216,6 +205,23 @@ class MainActivity : AppCompatActivity() {
         projectionLauncher.launch(mgr.createScreenCaptureIntent())
     }
 
+    /** Opens 8 Ball Pool right after capture starts, so detection begins with no extra taps. */
+    private fun launchGame() {
+        try {
+            val launch = packageManager.getLaunchIntentForPackage(GAME_PACKAGE)
+            if (launch != null) {
+                Log.i(TAG, "launching ${GAME_PACKAGE}")
+                startActivity(launch)
+            } else {
+                Log.i(TAG, "8 Ball Pool package not installed; user must open it manually")
+                toast("Open 8 Ball Pool — the assistant detects everything automatically")
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "game launch failed", t)
+            toast("Open 8 Ball Pool manually")
+        }
+    }
+
     private fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(this)
 
     private fun toast(message: String) {
@@ -224,5 +230,8 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "8BP"
+
+        /** Miniclip's 8 Ball Pool application id, launched automatically after consent. */
+        private const val GAME_PACKAGE = "com.miniclip.eightballpool"
     }
 }

@@ -2,10 +2,14 @@ package com.uppala.eightbp.overlay
 
 import com.uppala.eightbp.prediction.Prediction
 
-/** Ball position in table space, with a flag for the cue ball. */
-data class OverlayBall(val x: Double, val y: Double, val cue: Boolean)
+/** Ball position in table space with its detected identity label. */
+data class OverlayBall(val x: Double, val y: Double, val cue: Boolean, val label: String)
 
-/** Immutable snapshot handed from the capture thread to the overlay view. */
+/**
+ * Immutable snapshot handed from the capture thread to the overlay view.
+ * [corners] holds TL,TR,BR,BL as fractions of frame width/height (empty = no table yet).
+ * [scene] optionally carries a synthetic ARGB frame for the Demo-table fallback.
+ */
 data class OverlaySnapshot(
     val frameWidth: Int,
     val frameHeight: Int,
@@ -15,7 +19,8 @@ data class OverlaySnapshot(
     val detectionTimestampMs: Long,
     val prediction: Prediction?,
     val aimAngleDeg: Double,
-    val timestampMs: Long
+    val timestampMs: Long,
+    val scene: IntArray? = null
 )
 
 /** Shared, lock-free state between the capture thread and the overlay view. */
