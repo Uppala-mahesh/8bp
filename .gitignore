@@ -1,19 +1,7 @@
-# Android / Gradle build artifacts (kept in case of future Gradle work)
-.gradle/
-local.properties
-.idea/
-*.iml
-build/
-captures/
-.externalNativeBuild/
-.cxx/
-
-# apktool / Aiming Master working dirs
-apktool/
-build/
-original/
-dist/
-
-# OS / editor cruft
-.DS_Store
-*.swp
+# Build intermediates (regenerable via scripts/build-v2.7.0-free.ps1)
+work/decoded/
+work/verify/
+work/unsigned.apk
+work/aligned.apk
+work/apktool_rebuilt.apk
+work/orig_entries.txt
